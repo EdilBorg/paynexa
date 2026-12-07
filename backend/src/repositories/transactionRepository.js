@@ -38,11 +38,12 @@ function repository(client = pool) {
       const values = [...scope.values, filters.limit, filters.offset];
       const sort = filters.sort === 'updated_at' ? 'updated_at' : 'created_at';
       const order = filters.order === 'asc' ? 'ASC' : 'DESC';
+      const countResult = await client.query(`SELECT count(*)::int AS total FROM transactions${scope.where}`, scope.values);
       const result = await client.query(
-        `SELECT *, count(*) OVER()::int AS total_count FROM transactions${scope.where} ORDER BY ${sort} ${order}, id LIMIT $${values.length - 1} OFFSET $${values.length}`,
+        `SELECT * FROM transactions${scope.where} ORDER BY ${sort} ${order}, id LIMIT $${values.length - 1} OFFSET $${values.length}`,
         values
       );
-      return { rows: result.rows, total: result.rows[0]?.total_count || 0 };
+      return { rows: result.rows, total: countResult.rows[0]?.total || 0 };
     },
     async create({ merchantId, reference, amount, currency, metadata, idempotencyKey = null }) {
       const result = await client.query(

@@ -40,6 +40,16 @@ function safeResult(value, depth = 0) {
   return Object.fromEntries(Object.entries(value).filter(([key]) => !['n', 's', 'o1', 'o2'].includes(key.toLowerCase())).slice(0, 50).map(([key, item]) => [key, safeResult(item, depth + 1)]));
 }
 function safeOperation(record) { const response = toOperationResponse(record); return { ...response, result: safeResult(response.result) }; }
+function safeHistoryEvent(event) {
+  const output = { event_type: event.event_type ?? event.eventType };
+  for (const [key, value] of [['from_status', event.from_status ?? event.fromStatus], ['to_status', event.to_status ?? event.toStatus], ['reason_code', event.reason_code ?? event.reasonCode], ['created_at', event.created_at ?? event.createdAt]]) if (value !== undefined) output[key] = value;
+  return output;
+}
+function safeAttempt(attempt) {
+  const output = { attempt_number: attempt.attempt_number ?? attempt.attemptNumber, outcome: attempt.outcome };
+  for (const [key, value] of [['failure_class', attempt.failure_class ?? attempt.failureClass], ['reason_code', attempt.reason_code ?? attempt.reasonCode], ['started_at', attempt.started_at ?? attempt.startedAt], ['completed_at', attempt.completed_at ?? attempt.completedAt]]) if (value !== undefined) output[key] = value;
+  return output;
+}
 function matches(record, filters) {
   const created = new Date(rawValue(record, 'created_at')).getTime();
   const query = filters.q?.toLowerCase();
@@ -98,15 +108,15 @@ function createOperationQueries({ transactionRepository, historyRepository }) {
     async getOperationDetails(user, operationId) {
       const operation = await getOwned(user, operationId);
       if (!operation) throw Object.assign(new Error('Operação não encontrada.'), { statusCode: 404 });
-      return { transaction: safeOperation(operation), history: await historyRepository.listForOperation(operationId), attempts: await historyRepository.listAttempts(operationId) };
+      return { transaction: safeOperation(operation), history: (await historyRepository.listForOperation(operationId)).map(safeHistoryEvent), attempts: (await historyRepository.listAttempts(operationId)).map(safeAttempt) };
     },
     async listHistory(user, operationId) {
       if (!await getOwned(user, operationId)) return [];
-      return historyRepository.listForOperation(operationId);
+      return (await historyRepository.listForOperation(operationId)).map(safeHistoryEvent);
     },
     async listAttempts(user, operationId) {
       if (!await getOwned(user, operationId)) return [];
-      return historyRepository.listAttempts(operationId);
+      return (await historyRepository.listAttempts(operationId)).map(safeAttempt);
     },
     async summarize(user, filters = {}) {
       if (typeof transactionRepository.summarizeForUser === 'function' && Object.keys(filters).length === 0) return transactionRepository.summarizeForUser(user, filters);

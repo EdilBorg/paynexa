@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { createOperationQueries, validateOperationQuery } = require('../src/queries/operationQueries');
+const transactionRepositoryFactory = require('../src/repositories/transactionRepository');
 
 function makeQueries() {
   const transactions = [
@@ -63,4 +66,43 @@ test('detalhes devolvem histórico seguro e não atravessam o isolamento', async
   assert.equal(own.attempts.length, 1);
   assert.equal('metadata' in own.transaction, false);
   await assert.rejects(() => queries.getOperationDetails({ id: 'merchant-1', role: 'MERCHANT' }, 'tx-3'), /não encontrada/i);
+});
+
+test('detalhes expõem apenas campos seguros das tentativas', async () => {
+  const queries = createOperationQueries({
+    transactionRepository: { async findForUser() { return { id: 'tx-1', reference: 'SAFE', amount: 10, currency: 'MZN', status: 'FAILED' }; } },
+    historyRepository: {
+      async listForOperation() { return [{ event_type: 'FAILED', created_at: '2026-12-01T10:00:00.000Z', N: 'temporary' }]; },
+      async listAttempts() { return [{ attempt_number: 2, outcome: 'DEFINITIVE_FAILURE', failure_class: 'DEFINITIVE', reason_code: 'rejected', started_at: '2026-12-01T10:00:00.000Z', completed_at: '2026-12-01T10:01:00.000Z', O1: 'temporary', password: 'secret' }]; }
+    }
+  });
+  const details = await queries.getOperationDetails({ id: 'merchant-1', role: 'MERCHANT' }, 'tx-1');
+  assert.deepEqual(details.attempts, [{ attempt_number: 2, outcome: 'DEFINITIVE_FAILURE', failure_class: 'DEFINITIVE', reason_code: 'rejected', started_at: '2026-12-01T10:00:00.000Z', completed_at: '2026-12-01T10:01:00.000Z' }]);
+  assert.equal(JSON.stringify(details).includes('temporary'), false);
+  assert.equal(JSON.stringify(details).includes('password'), false);
+});
+
+test('consulta SQL mantém o total correto quando o offset produz página vazia', async () => {
+  const calls = [];
+  const repository = transactionRepositoryFactory({
+    async query(sql, values) {
+      calls.push({ sql, values });
+      if (calls.length === 1) return { rows: [{ total: 3 }] };
+      return { rows: [] };
+    }
+  });
+  const result = await repository.searchForUser({ id: 'merchant-1', role: 'MERCHANT' }, { limit: 2, offset: 10, sort: 'created_at', order: 'desc', status: 'PENDING' });
+  assert.deepEqual(result, { rows: [], total: 3 });
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].sql, /^SELECT count\(\*\)::int AS total FROM transactions WHERE/);
+  assert.match(calls[1].sql, /LIMIT \$3 OFFSET \$4/);
+  assert.deepEqual(calls[0].values, ['merchant-1', 'PENDING']);
+  assert.deepEqual(calls[1].values, ['merchant-1', 'PENDING', 2, 10]);
+  assert.doesNotMatch(calls[1].sql, /DROP|;|--/i);
+});
+
+test('interface apresenta tentativas apenas através de campos seguros', () => {
+  const frontend = fs.readFileSync(path.resolve(__dirname, '../../frontend/public/js/app.js'), 'utf8');
+  for (const field of ['attempt_number', 'outcome', 'failure_class', 'reason_code', 'started_at', 'completed_at']) assert.match(frontend, new RegExp(field));
+  assert.doesNotMatch(frontend, /['"](?:N|S|O1|O2)['"]/);
 });
