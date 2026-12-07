@@ -1,0 +1,24 @@
+{
+  "name": "paynexa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plataforma de gestão e processamento de operações.",
+  "type": "commonjs",
+  "main": "backend/src/server.js",
+  "scripts": {
+    "start": "node backend/src/server.js",
+    "dev": "node --watch backend/src/server.js",
+    "db:migrate": "node backend/src/db/migrate.js",
+    "test": "node --test",
+    "test:watch": "node --test --watch"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {}
+}

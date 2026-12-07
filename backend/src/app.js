@@ -1,0 +1,33 @@
+const express = require('express');
+const path = require('node:path');
+const userRepositoryFactory = require('./repositories/userRepository');
+const transactionRepositoryFactory = require('./repositories/transactionRepository');
+const auditRepositoryFactory = require('./repositories/auditRepository');
+const authRoutes = require('./routes/auth');
+const userRoutes = require('./routes/users');
+const transactionRoutes = require('./routes/transactions');
+const errorHandler = require('./middleware/errors');
+
+function createApp(overrides = {}) {
+  const dependencies = {
+    userRepository: overrides.userRepository || userRepositoryFactory(),
+    transactionRepository: overrides.transactionRepository || transactionRepositoryFactory(),
+    auditRepository: overrides.auditRepository || auditRepositoryFactory()
+  };
+  const app = express();
+
+  app.use(express.json({ limit: '10kb' }));
+  app.use(express.urlencoded({ extended: false, limit: '10kb' }));
+  app.use(express.static(path.resolve(__dirname, '../../frontend/public')));
+
+  app.get('/health', (_request, response) => response.status(200).json({ status: 'ok' }));
+  app.use('/api/auth', authRoutes(dependencies));
+  app.use('/api/users', userRoutes(dependencies));
+  app.use('/api/transactions', transactionRoutes(dependencies));
+  app.use(errorHandler);
+
+  return app;
+}
+
+module.exports = createApp();
+module.exports.createApp = createApp;

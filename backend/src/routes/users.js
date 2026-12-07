@@ -1,0 +1,12 @@
+const express = require('express');
+const { authenticate, requireAdmin } = require('../middleware/auth');
+const createController = require('../controllers/userController');
+
+module.exports = function userRoutes(dependencies) {
+  const router = express.Router();
+  const controller = createController(dependencies);
+  router.patch('/me', authenticate(dependencies.userRepository), controller.updateOwnProfile);
+  router.get('/', authenticate(dependencies.userRepository), requireAdmin, controller.list);
+  router.patch('/:id/status', authenticate(dependencies.userRepository), requireAdmin, controller.updateStatus);
+  return router;
+};

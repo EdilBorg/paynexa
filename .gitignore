@@ -1,0 +1,34 @@
+# Dependências
+node_modules/
+
+# Variáveis de ambiente e credenciais
+.env
+.env.*
+!.env.example
+
+# Logs, cobertura e artefactos de execução
+logs/
+*.log
+coverage/
+dist/
+tmp/
+
+# Dados locais
+*.sqlite
+*.sqlite3
+*.db
+backups/
+
+# Sistema operativo e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Ficheiros de depuração
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
