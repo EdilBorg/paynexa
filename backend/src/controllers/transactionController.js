@@ -1,7 +1,6 @@
-const { validateTransaction } = require('../security/validation');
 const { assertTransition } = require('../domain/transactionStates');
 
-function controller({ transactionRepository, auditRepository }) {
+function controller({ transactionRepository, auditRepository, operationService }) {
   return {
     async list(request, response, next) {
       try {
@@ -12,12 +11,14 @@ function controller({ transactionRepository, auditRepository }) {
     },
     async create(request, response, next) {
       try {
-        const values = validateTransaction(request.body);
-        const transaction = await transactionRepository.create({ merchantId: request.user.id, ...values });
-        await auditRepository.record({ actorUserId: request.user.id, targetUserId: request.user.id, action: 'TRANSACTION_CREATED', entityType: 'TRANSACTION', entityId: transaction.id });
-        return response.status(201).json({ transaction });
+        const result = await operationService.receive({
+          merchantId: request.user.id,
+          idempotencyKey: request.get('idempotency-key'),
+          operation: request.body
+        });
+        return response.status(result.created ? 201 : 200).json({ transaction: result.operation });
       } catch (error) {
-        if (!error.code) {
+        if (!error.code && !error.statusCode) {
           error.statusCode = 400;
           error.message = error.message || 'Dados de operação inválidos.';
         }

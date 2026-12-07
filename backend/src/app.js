@@ -3,6 +3,8 @@ const path = require('node:path');
 const userRepositoryFactory = require('./repositories/userRepository');
 const transactionRepositoryFactory = require('./repositories/transactionRepository');
 const auditRepositoryFactory = require('./repositories/auditRepository');
+const operationHistoryRepositoryFactory = require('./repositories/operationHistoryRepository');
+const { createOperationService: operationServiceFactory } = require('./services/operationService');
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const transactionRoutes = require('./routes/transactions');
@@ -13,8 +15,10 @@ function createApp(overrides = {}) {
   const dependencies = {
     userRepository: overrides.userRepository || userRepositoryFactory(),
     transactionRepository: overrides.transactionRepository || transactionRepositoryFactory(),
-    auditRepository: overrides.auditRepository || auditRepositoryFactory()
+    auditRepository: overrides.auditRepository || auditRepositoryFactory(),
+    historyRepository: overrides.historyRepository || operationHistoryRepositoryFactory()
   };
+  dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
   const app = express();
 
   app.use(express.json({ limit: '10kb' }));

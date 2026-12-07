@@ -6,6 +6,9 @@ const TRANSITIONS = Object.freeze({
   CANCELLED: new Set()
 });
 
+const TERMINAL_STATES = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
+const FAILURE_CLASSES = Object.freeze({ TRANSIENT: 'TRANSIENT', DEFINITIVE: 'DEFINITIVE' });
+
 function canTransition(from, to) {
   return Boolean(TRANSITIONS[from]?.has(to));
 }
@@ -18,4 +21,19 @@ function assertTransition(from, to) {
   }
 }
 
-module.exports = { TRANSITIONS, canTransition, assertTransition };
+function classifyFailure(error = {}) {
+  if (error.failureClass === FAILURE_CLASSES.TRANSIENT) return FAILURE_CLASSES.TRANSIENT;
+  if (error.failureClass === FAILURE_CLASSES.DEFINITIVE) return FAILURE_CLASSES.DEFINITIVE;
+  throw new Error('A falha deve ser classificada como transitória ou definitiva.');
+}
+
+function canRetry(attemptNumber, maxAttempts, failureClass) {
+  return classifyFailure({ failureClass }) === FAILURE_CLASSES.TRANSIENT
+    && Number.isInteger(attemptNumber)
+    && Number.isInteger(maxAttempts)
+    && attemptNumber >= 1
+    && maxAttempts >= 1
+    && attemptNumber < maxAttempts;
+}
+
+module.exports = { TRANSITIONS, TERMINAL_STATES, FAILURE_CLASSES, canTransition, assertTransition, classifyFailure, canRetry };

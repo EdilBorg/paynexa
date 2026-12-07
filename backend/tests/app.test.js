@@ -39,9 +39,12 @@ function makeRepositories() {
         return user.role === 'ADMIN' ? transactions : transactions.filter((item) => item.merchant_id === user.id);
       },
       async create({ merchantId, ...values }) {
-        const transaction = { id: `tx-${transactions.length + 1}`, merchant_id: merchantId, status: 'PENDING', ...values };
+        const transaction = { id: `tx-${transactions.length + 1}`, merchant_id: merchantId, status: 'PENDING', idempotency_key: values.idempotencyKey, ...values };
         transactions.push(transaction);
         return transaction;
+      },
+      async findByIdempotencyKey(merchantId, key) {
+        return transactions.find((item) => item.merchant_id === merchantId && item.idempotency_key === key) || null;
       },
       async updateForUser(id, user, { status }, expectedStatus) {
         const transaction = transactions.find((item) => item.id === id && (user.role === 'ADMIN' || item.merchant_id === user.id));
@@ -54,6 +57,7 @@ function makeRepositories() {
       }
     },
     auditRepository: { async record(entry) { audits.push(entry); } },
+    historyRepository: { async recordEvent() {} },
     audits
   };
 }
@@ -169,7 +173,7 @@ test('merchant só consulta os próprios dados e não altera o próprio role', a
   assert.equal(changeRole.response.status, 403);
   assert.equal(one.role, 'MERCHANT');
   const forbiddenOperationalData = await request(context.baseUrl, '/api/transactions', {
-    method: 'POST', headers: { cookie: loginOne.cookie, 'x-csrf-token': csrfToken },
+    method: 'POST', headers: { cookie: loginOne.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'temporary-1' },
     body: JSON.stringify({ reference: 'N-1', amount: 10, currency: 'MZN', metadata: { N: 'temporary' } })
   });
   assert.equal(forbiddenOperationalData.response.status, 400);
@@ -189,11 +193,21 @@ test('mutations autenticadas exigem CSRF válido e aceitam o token da sessão', 
   });
   assert.equal(withoutToken.response.status, 403);
   const valid = await request(context.baseUrl, '/api/transactions', {
-    method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken },
+    method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'csrf-2' },
     body: JSON.stringify({ reference: 'csrf-2', amount: 10, currency: 'MZN' })
   });
   assert.equal(valid.response.status, 201);
-  assert.equal(context.audits.at(-1).action, 'TRANSACTION_CREATED');
+  assert.equal(context.audits.at(-1).action, 'TRANSACTION_RECEIVED');
+  const replay = await request(context.baseUrl, '/api/transactions', {
+    method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'csrf-2' },
+    body: JSON.stringify({ reference: 'csrf-2', amount: 10, currency: 'MZN' })
+  });
+  assert.equal(replay.response.status, 200);
+  const conflict = await request(context.baseUrl, '/api/transactions', {
+    method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'csrf-2' },
+    body: JSON.stringify({ reference: 'csrf-2', amount: 11, currency: 'MZN' })
+  });
+  assert.equal(conflict.response.status, 409);
 });
 
 test('origem não autorizada também é rejeitada no registo público', async (t) => {
@@ -217,7 +231,7 @@ test('origem não autorizada é rejeitada e alterações de estado são auditada
   });
   assert.equal(forbiddenOrigin.response.status, 403);
   const created = await request(context.baseUrl, '/api/transactions', {
-    method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken },
+    method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'state-1' },
     body: JSON.stringify({ reference: 'state-1', amount: 10, currency: 'MZN' })
   });
   const changed = await request(context.baseUrl, `/api/transactions/${created.body.transaction.id}`, {

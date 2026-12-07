@@ -26,6 +26,7 @@ Os repositories continuam injetáveis nos testes, que usam memória. A integraç
 - Metadata limitada e rejeição recursiva de `N`, `S`, `O1` e `O2`.
 - Transições de operações centralizadas e aplicadas no backend.
 - Auditoria de registo, bootstrap administrativo, criação e alterações de operações.
+- Contratos de operações, idempotência por `Idempotency-Key` e consultas isoladas para operações, histórico, tentativas e resumos.
 - Frontend básico para registo, login, sessão, logout e estados de conta.
 
 ## Primeiro administrador
@@ -75,6 +76,8 @@ npm test
 Os testes usam `node:test`, HTTP local e repositories em memória. Cobrem autenticação, permissões, estados de conta, isolamento entre comerciantes, CSRF, origens não autorizadas, metadata recursiva, bootstrap administrativo, transições, auditoria e presença do frontend.
 
 PostgreSQL, migrações, Redis, BullMQ, MacroDroid e deploy não são executados nem validados nesta fase.
+
+A migração declarativa `002_phase2_operation_foundation.sql` contém a base futura para chaves idempotentes, tentativas e eventos operacionais. Ela não foi executada nesta etapa.
 
 ## Próximas fases
 
