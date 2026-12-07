@@ -29,7 +29,12 @@ test.before(async () => {
 });
 test.beforeEach(() => { if (redisUrl) prefix = `${basePrefix}:${crypto.randomUUID()}`; });
 
-test.after(async () => { if (!redisUrl) return; const redis = client(); await removeTestKeys(redis); await redis.quit(); });
+test.after(async () => {
+  if (!redisUrl) return;
+  const redis = client(); await removeTestKeys(redis); await redis.quit();
+  const { spawn } = require('node:child_process');
+  await new Promise((resolve) => { const shutdown = spawn('redis-cli', ['-h', '127.0.0.1', '-p', String(redisPort), 'shutdown', 'nosave'], { stdio: 'ignore' }); shutdown.once('exit', resolve); shutdown.once('error', resolve); });
+});
 
 integration('Redis real impede dois claims simultâneos da mesma tarefa', async () => {
   const redis = client(); const first = queue(redis); const second = queue(client());
