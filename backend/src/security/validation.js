@@ -4,6 +4,13 @@ const FORBIDDEN_SENSITIVE_KEYS = new Set(['password', 'passcode', 'secret', 'tok
 const MAX_METADATA_DEPTH = 5;
 const MAX_METADATA_KEYS = 50;
 const MAX_METADATA_BYTES = 8 * 1024;
+const EMOLA_NUMBER = /^(86|87)\d{7}$/;
+
+function validateEmolaNumber(value) {
+  const number = typeof value === 'string' ? value : '';
+  if (!EMOLA_NUMBER.test(number)) throw Object.assign(new Error('Número e-Mola inválido. Introduza 9 dígitos começando por 86 ou 87.'), { statusCode: 400 });
+  return number;
+}
 
 function validateMetadata(metadata) {
   let keyCount = 0;
@@ -67,4 +74,4 @@ function validateTransaction(body = {}) {
   return { reference, amount, currency, metadata };
 }
 
-module.exports = { validateRegistration, validateTransaction, validateMetadata };
+module.exports = { validateRegistration, validateTransaction, validateMetadata, validateEmolaNumber };
