@@ -48,6 +48,25 @@
         </div>
       </section>
     </main>
+    <main id="dashboard-view" class="dashboard-shell" hidden>
+      <header class="dashboard-header">
+        <div><p class="eyebrow">PAYNEXA / <span id="dashboard-scope">OPERAÇÕES</span></p><h2 id="dashboard-title">Visão operacional</h2><p class="dashboard-subtitle">Indicadores baseados nas operações autorizadas da sessão atual.</p></div>
+        <button id="dashboard-logout-button" class="secondary-button compact-button" type="button">Terminar sessão</button>
+      </header>
+      <div id="dashboard-notice" class="notice" role="status" aria-live="polite" hidden></div>
+      <section id="indicator-grid" class="indicator-grid" aria-label="Indicadores de operações"></section>
+      <section class="dashboard-grid">
+        <article class="dashboard-card trend-card"><div class="card-heading"><div><p class="eyebrow">EVOLUÇÃO</p><h3>Volume por dia</h3></div><span id="dashboard-period" class="muted-label"></span></div><div id="trend-chart" class="trend-chart" aria-label="Gráfico de volume por dia"></div></article>
+        <article class="dashboard-card recent-card"><div class="card-heading"><div><p class="eyebrow">ATIVIDADE</p><h3>Operações recentes</h3></div></div><div id="recent-operations" class="recent-list"></div></article>
+      </section>
+      <section class="dashboard-card history-card" aria-labelledby="history-title">
+        <div class="card-heading"><div><p class="eyebrow">CONSULTA</p><h3 id="history-title">Histórico de operações</h3></div></div>
+        <form id="history-filters" class="history-filters"><label>Pesquisa<input name="q" type="search" placeholder="Referência ou identificador"></label><label>Estado<select name="status"><option value="">Todos</option><option>PENDING</option><option>PROCESSING</option><option>COMPLETED</option><option>FAILED</option><option>CANCELLED</option></select></label><label>De<input name="from" type="date"></label><label>Até<input name="to" type="date"></label><button class="primary-button compact-button" type="submit">Pesquisar</button></form>
+        <div class="table-wrap"><table><thead><tr><th>Identificador</th><th>Referência</th><th>Valor</th><th>Estado</th><th>Criação</th><th></th></tr></thead><tbody id="history-table"></tbody></table></div>
+        <div class="pagination"><button id="history-prev" class="secondary-button compact-button" type="button">Anterior</button><span id="history-page" class="muted-label"></span><button id="history-next" class="secondary-button compact-button" type="button">Seguinte</button></div>
+      </section>
+      <aside id="operation-details" class="dashboard-card details-card" hidden><div class="card-heading"><div><p class="eyebrow">DETALHE</p><h3>Operação selecionada</h3></div><button id="close-details" class="secondary-button compact-button" type="button">Fechar</button></div><div id="details-content"></div></aside>
+    </main>
     <script src="/js/app.js" defer></script>
   </body>
 </html>

@@ -27,7 +27,9 @@ Os repositories continuam injetáveis nos testes, que usam memória. A integraç
 - Transições de operações centralizadas e aplicadas no backend.
 - Auditoria de registo, bootstrap administrativo, criação e alterações de operações.
 - Contratos de operações, idempotência por `Idempotency-Key` e consultas isoladas para operações, histórico, tentativas e resumos.
-- Frontend básico para registo, login, sessão, logout e estados de conta.
+- Dashboards administrativo e operacional com agregações, evolução por período e atividade recente.
+- Histórico paginado com pesquisa, filtros, ordenação e detalhes seguros de eventos e tentativas.
+- Frontend vanilla responsivo para registo, login, sessão, logout, estados de conta, dashboards e histórico.
 
 ## Primeiro administrador
 
@@ -53,6 +55,10 @@ O comando falha quando já existe qualquer `ADMIN` e regista `BOOTSTRAP_ADMIN` n
 - `GET /api/users` — utilizadores para administrador ativo.
 - `PATCH /api/users/:id/status` — alteração administrativa de estado.
 - `GET/POST /api/transactions` — consulta e criação de operações.
+- `GET /api/dashboard/admin` — indicadores globais para administrador ativo.
+- `GET /api/dashboard/operations` — indicadores no âmbito autorizado da sessão.
+- `GET /api/transactions/history` — histórico paginado e filtrável.
+- `GET /api/transactions/:id` — detalhe seguro, eventos e tentativas da operação.
 - `PATCH /api/transactions/:id` — transição autorizada de operação.
 
 ## Configuração local
@@ -81,4 +87,4 @@ A migração declarativa `002_phase2_operation_foundation.sql` contém a base fu
 
 ## Próximas fases
 
-Ficam reservados para fases posteriores: validação de PostgreSQL e migrações, filas temporárias, Redis/BullMQ, dashboards, relatórios, integrações comerciais, notificações e infraestrutura de deploy.
+Ficam reservados para fases posteriores: validação de PostgreSQL e migrações, filas temporárias, Redis/BullMQ, workers, páginas de vendas, dispositivos, integrações comerciais, notificações e infraestrutura de deploy.

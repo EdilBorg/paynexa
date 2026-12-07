@@ -4,10 +4,12 @@ const userRepositoryFactory = require('./repositories/userRepository');
 const transactionRepositoryFactory = require('./repositories/transactionRepository');
 const auditRepositoryFactory = require('./repositories/auditRepository');
 const operationHistoryRepositoryFactory = require('./repositories/operationHistoryRepository');
+const { createOperationQueries } = require('./queries/operationQueries');
 const { createOperationService: operationServiceFactory } = require('./services/operationService');
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const transactionRoutes = require('./routes/transactions');
+const dashboardRoutes = require('./routes/dashboard');
 const errorHandler = require('./middleware/errors');
 const { originProtection } = require('./middleware/csrf');
 
@@ -19,6 +21,7 @@ function createApp(overrides = {}) {
     historyRepository: overrides.historyRepository || operationHistoryRepositoryFactory()
   };
   dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
+  dependencies.operationQueries = overrides.operationQueries || createOperationQueries(dependencies);
   const app = express();
 
   app.use(express.json({ limit: '10kb' }));
@@ -29,6 +32,7 @@ function createApp(overrides = {}) {
   app.get('/health', (_request, response) => response.status(200).json({ status: 'ok' }));
   app.use('/api/auth', authRoutes(dependencies));
   app.use('/api/users', userRoutes(dependencies));
+  app.use('/api/dashboard', dashboardRoutes(dependencies));
   app.use('/api/transactions', transactionRoutes(dependencies));
   app.use(errorHandler);
 

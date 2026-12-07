@@ -57,7 +57,7 @@ function makeRepositories() {
       }
     },
     auditRepository: { async record(entry) { audits.push(entry); } },
-    historyRepository: { async recordEvent() {} },
+    historyRepository: { async recordEvent() {}, async listForOperation() { return []; }, async listAttempts() { return []; } },
     audits
   };
 }
@@ -260,4 +260,46 @@ test('frontend básico é servido com os fluxos pedidos', async (t) => {
   assert.match(html, /register-form/);
   assert.match(html, /login-form/);
   assert.match(html, /account-status/);
+  assert.match(html, /dashboard-view/);
+  assert.match(html, /history-filters/);
+});
+
+test('dashboards aplicam permissões e isolamento por âmbito', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await register(context, 'Admin', 'admin-dashboard@example.com'); await register(context, 'Merchant One', 'dashboard-one@example.com'); await register(context, 'Merchant Two', 'dashboard-two@example.com');
+  const [admin, one, two] = [...context.users.values()];
+  admin.role = 'ADMIN'; admin.status = 'ACTIVE'; one.status = 'ACTIVE'; two.status = 'ACTIVE';
+  context.transactions[0].merchant_id = one.id; context.transactions[0].created_at = '2026-12-01T10:00:00.000Z';
+  context.transactions[0].amount = '10.00'; context.transactions[0].status = 'COMPLETED';
+  context.transactions[1].merchant_id = two.id; context.transactions[1].created_at = '2026-12-02T10:00:00.000Z';
+  const adminLogin = await login(context, admin.email);
+  const merchantLogin = await login(context, one.email);
+  const adminDashboard = await request(context.baseUrl, '/api/dashboard/admin', { headers: { cookie: adminLogin.cookie } });
+  assert.equal(adminDashboard.response.status, 200);
+  assert.equal(adminDashboard.body.scope, 'global');
+  assert.equal(adminDashboard.body.summary.total, 2);
+  const merchantDashboard = await request(context.baseUrl, '/api/dashboard/operations', { headers: { cookie: merchantLogin.cookie } });
+  assert.equal(merchantDashboard.response.status, 200);
+  assert.equal(merchantDashboard.body.summary.total, 1);
+  assert.equal(merchantDashboard.body.summary.volume, 10);
+  assert.equal((await request(context.baseUrl, '/api/dashboard/admin', { headers: { cookie: merchantLogin.cookie } })).response.status, 403);
+});
+
+test('histórico suporta pesquisa, filtros, paginação e detalhes sem dados temporários', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await register(context, 'Merchant One', 'history-one@example.com'); await register(context, 'Merchant Two', 'history-two@example.com');
+  const [one, two] = [...context.users.values()]; one.status = 'ACTIVE'; two.status = 'ACTIVE';
+  context.transactions[0].merchant_id = one.id; context.transactions[0].reference = 'VISIBLE-001'; context.transactions[0].created_at = '2026-12-01T10:00:00.000Z';
+  context.transactions[1].merchant_id = two.id; context.transactions[1].reference = 'PRIVATE-002';
+  const loggedIn = await login(context, one.email);
+  const history = await request(context.baseUrl, '/api/transactions/history?q=VISIBLE&limit=1', { headers: { cookie: loggedIn.cookie } });
+  assert.equal(history.response.status, 200);
+  assert.equal(history.body.total, 1);
+  assert.equal(history.body.transactions[0].reference, 'VISIBLE-001');
+  assert.equal('metadata' in history.body.transactions[0], false);
+  const details = await request(context.baseUrl, '/api/transactions/tx-1', { headers: { cookie: loggedIn.cookie } });
+  assert.equal(details.response.status, 200);
+  assert.equal(details.body.transaction.id, 'tx-1');
+  assert.equal((await request(context.baseUrl, '/api/transactions/tx-2', { headers: { cookie: loggedIn.cookie } })).response.status, 404);
+  assert.equal((await request(context.baseUrl, '/api/transactions/history?limit=0', { headers: { cookie: loggedIn.cookie } })).response.status, 400);
 });

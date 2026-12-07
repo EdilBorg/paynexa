@@ -1,6 +1,17 @@
 const pool = require('../db/pool');
 
 function repository(client = pool) {
+  function scopeFor(user, filters = {}) {
+    const values = [];
+    const clauses = [];
+    if (user.role !== 'ADMIN') { values.push(user.id); clauses.push(`merchant_id = $${values.length}`); }
+    if (filters.status) { values.push(filters.status); clauses.push(`status = $${values.length}`); }
+    if (filters.q) { values.push(`%${filters.q}%`); clauses.push(`(reference ILIKE $${values.length} OR id::text ILIKE $${values.length})`); }
+    if (filters.from) { values.push(filters.from); clauses.push(`created_at >= $${values.length}`); }
+    if (filters.to) { values.push(filters.to); clauses.push(`created_at <= $${values.length}`); }
+    return { values, where: clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '' };
+  }
+
   return {
     async listForUser(user, filters = {}) {
       const values = [];
@@ -21,6 +32,17 @@ function repository(client = pool) {
         values
       );
       return result.rows;
+    },
+    async searchForUser(user, filters = {}) {
+      const scope = scopeFor(user, filters);
+      const values = [...scope.values, filters.limit, filters.offset];
+      const sort = filters.sort === 'updated_at' ? 'updated_at' : 'created_at';
+      const order = filters.order === 'asc' ? 'ASC' : 'DESC';
+      const result = await client.query(
+        `SELECT *, count(*) OVER()::int AS total_count FROM transactions${scope.where} ORDER BY ${sort} ${order}, id LIMIT $${values.length - 1} OFFSET $${values.length}`,
+        values
+      );
+      return { rows: result.rows, total: result.rows[0]?.total_count || 0 };
     },
     async create({ merchantId, reference, amount, currency, metadata, idempotencyKey = null }) {
       const result = await client.query(
@@ -55,21 +77,30 @@ function repository(client = pool) {
       const result = await client.query(`SELECT * FROM transactions WHERE id = $1${ownerClause}`, values);
       return result.rows[0] || null;
     },
-    async summarizeForUser(user) {
-      const values = [];
-      const scope = user.role === 'ADMIN' ? '' : ' WHERE merchant_id = $1';
-      if (user.role !== 'ADMIN') values.push(user.id);
+    async summaryForUser(user, filters = {}) {
+      const scope = scopeFor(user, filters);
       const result = await client.query(
         `SELECT count(*)::int AS total,
           count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
           count(*) FILTER (WHERE status = 'PROCESSING')::int AS processing,
           count(*) FILTER (WHERE status = 'COMPLETED')::int AS completed,
           count(*) FILTER (WHERE status = 'FAILED')::int AS failed,
-          count(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled
-         FROM transactions${scope}`,
-        values
+          count(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled,
+          coalesce(sum(amount), 0)::numeric AS volume
+         FROM transactions${scope.where}`,
+        scope.values
       );
-      return result.rows[0];
+      const trend = await client.query(
+        `SELECT to_char(created_at, 'YYYY-MM-DD') AS period, count(*)::int AS total, coalesce(sum(amount), 0)::numeric AS volume
+         FROM transactions${scope.where} GROUP BY period ORDER BY period ASC`,
+        scope.values
+      );
+      const summary = result.rows[0];
+      return { ...summary, volume: Number(summary.volume), successRate: summary.total ? Number(((summary.completed / summary.total) * 100).toFixed(2)) : 0, byPeriod: trend.rows.map((item) => ({ ...item, volume: Number(item.volume) })), period: { from: filters.from || null, to: filters.to || null } };
+    },
+    async summarizeForUser(user) {
+      const summary = await this.summaryForUser(user);
+      return { total: summary.total, pending: summary.pending, processing: summary.processing, completed: summary.completed, failed: summary.failed, cancelled: summary.cancelled };
     }
   };
 }
