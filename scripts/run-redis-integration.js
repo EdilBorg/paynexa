@@ -25,7 +25,13 @@ function waitForRedis() {
   });
 }
 async function stopRedis() {
-  await run('redis-cli', ['-h', '127.0.0.1', '-p', String(port), 'shutdown', 'nosave']).catch(() => redisProcess?.kill('SIGTERM'));
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await run('redis-cli', ['-h', '127.0.0.1', '-p', String(port), 'shutdown', 'nosave']).catch(() => redisProcess?.kill('SIGTERM'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const probe = spawn('redis-cli', ['-h', '127.0.0.1', '-p', String(port), 'ping'], { stdio: 'ignore' });
+    const alive = await new Promise((resolve) => { probe.once('exit', (code) => resolve(code === 0)); probe.once('error', () => resolve(false)); });
+    if (!alive) break;
+  }
   if (redisProcess && redisProcess.exitCode === null) await new Promise((resolve) => redisProcess.once('exit', resolve));
 }
 
