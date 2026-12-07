@@ -3,13 +3,50 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Paynexa</title>
+    <meta name="description" content="Acesso seguro à plataforma Paynexa">
+    <title>Paynexa | Acesso seguro</title>
     <link rel="stylesheet" href="/css/styles.css">
   </head>
   <body>
-    <main class="page-shell">
-      <h1>Paynexa</h1>
-      <p>Fundação inicial da plataforma de gestão e processamento de operações.</p>
+    <main class="shell">
+      <section class="intro" aria-labelledby="page-title">
+        <p class="eyebrow">PAYNEXA / FASE 1</p>
+        <h1 id="page-title">Operações financeiras com controlo desde o primeiro acesso.</h1>
+        <p class="intro-copy">Uma base segura para comerciantes acompanharem a sua relação com a plataforma.</p>
+        <div class="trust-list" aria-label="Princípios da plataforma">
+          <span>Identidade protegida</span>
+          <span>Dados isolados por comerciante</span>
+          <span>Estados auditáveis</span>
+        </div>
+      </section>
+      <section class="access-panel" aria-label="Acesso à Paynexa">
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <div id="auth-view">
+          <div class="panel-heading"><p class="eyebrow">Área reservada</p><h2 id="auth-title">Entrar na conta</h2></div>
+          <div class="tabs" role="tablist" aria-label="Autenticação">
+            <button class="tab is-active" type="button" data-mode="login" role="tab" aria-selected="true">Entrar</button>
+            <button class="tab" type="button" data-mode="register" role="tab" aria-selected="false">Criar conta</button>
+          </div>
+          <form id="login-form" class="auth-form">
+            <label for="login-email">Email</label><input id="login-email" name="email" type="email" autocomplete="email" required>
+            <label for="login-password">Palavra-passe</label><input id="login-password" name="password" type="password" autocomplete="current-password" required>
+            <button class="primary-button" type="submit">Entrar</button>
+          </form>
+          <form id="register-form" class="auth-form" hidden>
+            <label for="register-name">Nome</label><input id="register-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="120" required>
+            <label for="register-email">Email</label><input id="register-email" name="email" type="email" autocomplete="email" required>
+            <label for="register-password">Palavra-passe</label><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="10" required>
+            <p class="field-hint">Use pelo menos 10 caracteres.</p>
+            <button class="primary-button" type="submit">Criar conta de comerciante</button>
+          </form>
+        </div>
+        <div id="account-view" hidden>
+          <div class="panel-heading"><p class="eyebrow">Sessão atual</p><h2 id="account-name"></h2></div>
+          <div class="account-status" id="account-status"></div>
+          <dl class="account-details"><div><dt>Email</dt><dd id="account-email"></dd></div><div><dt>Perfil</dt><dd id="account-role"></dd></div></dl>
+          <button id="logout-button" class="secondary-button" type="button">Terminar sessão</button>
+        </div>
+      </section>
     </main>
     <script src="/js/app.js" defer></script>
   </body>

@@ -5,6 +5,7 @@ function authenticate(userRepository) {
     try {
       const session = parseSession(readCookie(request));
       if (!session) return response.status(401).json({ error: 'Autenticação necessária.' });
+      request.sessionToken = readCookie(request);
       const user = await userRepository.findByIdForSession(session.id, session.v);
       if (!user) return response.status(401).json({ error: 'Sessão inválida.' });
       request.user = user;

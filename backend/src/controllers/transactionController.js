@@ -1,6 +1,7 @@
 const { validateTransaction } = require('../security/validation');
+const { assertTransition } = require('../domain/transactionStates');
 
-function controller({ transactionRepository }) {
+function controller({ transactionRepository, auditRepository }) {
   return {
     async list(request, response, next) {
       try {
@@ -13,6 +14,7 @@ function controller({ transactionRepository }) {
       try {
         const values = validateTransaction(request.body);
         const transaction = await transactionRepository.create({ merchantId: request.user.id, ...values });
+        await auditRepository.record({ actorUserId: request.user.id, targetUserId: request.user.id, action: 'TRANSACTION_CREATED', entityType: 'TRANSACTION', entityId: transaction.id });
         return response.status(201).json({ transaction });
       } catch (error) {
         if (!error.code) {
@@ -24,11 +26,13 @@ function controller({ transactionRepository }) {
     },
     async update(request, response, next) {
       try {
-        const allowedStatuses = new Set(['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED']);
         const { status } = request.body || {};
-        if (!allowedStatuses.has(status)) return response.status(400).json({ error: 'Estado inválido.' });
-        const transaction = await transactionRepository.updateForUser(request.params.id, request.user, { status });
+        const current = await transactionRepository.findForUser(request.params.id, request.user);
+        if (!current) return response.status(404).json({ error: 'Operação não encontrada.' });
+        assertTransition(current.status, status);
+        const transaction = await transactionRepository.updateForUser(request.params.id, request.user, { status }, current.status);
         if (!transaction) return response.status(404).json({ error: 'Operação não encontrada.' });
+        await auditRepository.record({ actorUserId: request.user.id, targetUserId: request.user.id, action: `TRANSACTION_STATUS_${status}`, entityType: 'TRANSACTION', entityId: transaction.id, details: { from: current.status, to: status } });
         return response.json({ transaction });
       } catch (error) {
         return next(error);

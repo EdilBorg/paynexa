@@ -2,12 +2,12 @@ const pool = require('../db/pool');
 
 function repository(client = pool) {
   return {
-    async create({ name, email, passwordHash }) {
+    async create({ name, email, passwordHash, role = 'MERCHANT', status = 'PENDING' }) {
       const result = await client.query(
-        `INSERT INTO users (name, email, password_hash)
-         VALUES ($1, $2, $3)
+        `INSERT INTO users (name, email, password_hash, role, status)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING id, name, email, role, status, token_version, created_at, updated_at`,
-        [name, email, passwordHash]
+        [name, email, passwordHash, role, status]
       );
       await client.query('INSERT INTO user_settings (user_id) VALUES ($1)', [result.rows[0].id]);
       return result.rows[0];
@@ -15,6 +15,10 @@ function repository(client = pool) {
     async findByEmail(email) {
       const result = await client.query('SELECT * FROM users WHERE lower(email) = lower($1)', [email]);
       return result.rows[0] || null;
+    },
+    async countAdmins() {
+      const result = await client.query("SELECT count(*)::int AS count FROM users WHERE role = 'ADMIN'");
+      return result.rows[0].count;
     },
     async findById(id) {
       const result = await client.query(

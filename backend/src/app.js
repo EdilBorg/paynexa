@@ -7,6 +7,7 @@ const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const transactionRoutes = require('./routes/transactions');
 const errorHandler = require('./middleware/errors');
+const { originProtection } = require('./middleware/csrf');
 
 function createApp(overrides = {}) {
   const dependencies = {
@@ -19,6 +20,7 @@ function createApp(overrides = {}) {
   app.use(express.json({ limit: '10kb' }));
   app.use(express.urlencoded({ extended: false, limit: '10kb' }));
   app.use(express.static(path.resolve(__dirname, '../../frontend/public')));
+  app.use('/api', originProtection);
 
   app.get('/health', (_request, response) => response.status(200).json({ status: 'ok' }));
   app.use('/api/auth', authRoutes(dependencies));

@@ -1,4 +1,38 @@
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const FORBIDDEN_OPERATION_KEYS = new Set(['n', 's', 'o1', 'o2']);
+const MAX_METADATA_DEPTH = 5;
+const MAX_METADATA_KEYS = 50;
+const MAX_METADATA_BYTES = 8 * 1024;
+
+function validateMetadata(metadata) {
+  let keyCount = 0;
+  function visit(value, depth) {
+    if (depth > MAX_METADATA_DEPTH) throw new Error('A metadata excede a profundidade máxima.');
+    if (Array.isArray(value)) {
+      value.forEach((item) => visit(item, depth + 1));
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      if (FORBIDDEN_OPERATION_KEYS.has(key.toLowerCase())) {
+        throw new Error('Dados operacionais temporários não podem ser persistidos.');
+      }
+      keyCount += 1;
+      if (keyCount > MAX_METADATA_KEYS) throw new Error('A metadata excede o limite de chaves.');
+      if (key.length > 80) throw new Error('A metadata contém uma chave demasiado longa.');
+      visit(child, depth + 1);
+    }
+  }
+  visit(metadata, 0);
+  let serialized;
+  try {
+    serialized = JSON.stringify(metadata);
+  } catch {
+    throw new Error('Metadata inválida.');
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_METADATA_BYTES) throw new Error('A metadata excede o tamanho máximo.');
+  return metadata;
+}
 
 function validateRegistration(body = {}) {
   const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -11,18 +45,22 @@ function validateRegistration(body = {}) {
 }
 
 function validateTransaction(body = {}) {
+  const forbiddenTopLevel = Object.keys(body).find((key) => FORBIDDEN_OPERATION_KEYS.has(key.toLowerCase()));
+  if (forbiddenTopLevel) throw new Error('Dados operacionais temporários não podem ser persistidos.');
+  const allowedKeys = new Set(['reference', 'amount', 'currency', 'metadata']);
+  if (Object.keys(body).some((key) => !allowedKeys.has(key))) throw new Error('Campo de operação não permitido.');
   const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
   const amount = Number(body.amount);
   const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
-  const metadata = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata) ? body.metadata : {};
-  const forbiddenKeys = new Set(['n', 's', 'o1', 'o2']);
-  if (Object.keys(metadata).some((key) => forbiddenKeys.has(key.toLowerCase()))) {
-    throw new Error('Dados operacionais temporários não podem ser persistidos.');
+  if (body.metadata !== undefined && (!body.metadata || typeof body.metadata !== 'object' || Array.isArray(body.metadata))) {
+    throw new Error('Metadata inválida.');
   }
+  const metadata = body.metadata === undefined ? {} : body.metadata;
+  validateMetadata(metadata);
   if (!reference || reference.length > 120) throw new Error('Referência inválida.');
   if (!Number.isFinite(amount) || amount <= 0) throw new Error('Valor inválido.');
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Moeda inválida.');
   return { reference, amount, currency, metadata };
 }
 
-module.exports = { validateRegistration, validateTransaction };
+module.exports = { validateRegistration, validateTransaction, validateMetadata };

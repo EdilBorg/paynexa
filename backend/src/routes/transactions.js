@@ -1,5 +1,6 @@
 const express = require('express');
 const { authenticate, requireActive } = require('../middleware/auth');
+const { csrfProtection } = require('../middleware/csrf');
 const createController = require('../controllers/transactionController');
 
 module.exports = function transactionRoutes(dependencies) {
@@ -7,7 +8,7 @@ module.exports = function transactionRoutes(dependencies) {
   const controller = createController(dependencies);
   router.use(authenticate(dependencies.userRepository), requireActive);
   router.get('/', controller.list);
-  router.post('/', controller.create);
-  router.patch('/:id', controller.update);
+  router.post('/', csrfProtection, controller.create);
+  router.patch('/:id', csrfProtection, controller.update);
   return router;
 };
