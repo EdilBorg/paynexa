@@ -29,6 +29,7 @@ Os repositories continuam injetáveis nos testes, que usam memória. A integraç
 - Contratos de operações, idempotência por `Idempotency-Key` e consultas isoladas para operações, histórico, tentativas e resumos.
 - Dashboards administrativo e operacional com agregações, evolução por período e atividade recente.
 - Histórico paginado com pesquisa, filtros, ordenação e detalhes seguros de eventos e tentativas.
+- Infraestrutura inicial de dispositivos com credencial individual, revogação, isolamento por conta e contratos de tarefas.
 - Frontend vanilla responsivo para registo, login, sessão, logout, estados de conta, dashboards e histórico.
 
 ## Primeiro administrador
@@ -60,6 +61,14 @@ O comando falha quando já existe qualquer `ADMIN` e regista `BOOTSTRAP_ADMIN` n
 - `GET /api/transactions/history` — histórico paginado e filtrável.
 - `GET /api/transactions/:id` — detalhe seguro, eventos e tentativas da operação.
 - `PATCH /api/transactions/:id` — transição autorizada de operação.
+- `POST /api/devices` — provisionamento de dispositivo com segredo de utilização única.
+- `GET /api/devices` e `GET /api/devices/:deviceId` — consulta de dispositivos no âmbito autorizado.
+- `PATCH /api/devices/:deviceId` — alteração do nome do dispositivo.
+- `POST /api/devices/:deviceId/revoke` — revogação individual.
+- `GET /api/device/tasks/next` — polling autenticado do dispositivo.
+- `POST /api/device/tasks/:taskId/received` — confirmação de receção.
+- `POST /api/device/tasks/:taskId/completed` — confirmação de conclusão.
+- `POST /api/device/tasks/:taskId/failed` — comunicação de falha e retry controlado.
 
 ## Configuração local
 
@@ -84,6 +93,8 @@ Os testes usam `node:test`, HTTP local e repositories em memória. Cobrem autent
 PostgreSQL, migrações, Redis, BullMQ, MacroDroid e deploy não são executados nem validados nesta fase.
 
 A migração declarativa `002_phase2_operation_foundation.sql` contém a base futura para chaves idempotentes, tentativas e eventos operacionais. Ela não foi executada nesta etapa.
+
+A migração declarativa `003_devices.sql` define o armazenamento do hash das credenciais dos dispositivos. Também não foi executada. A fila desta etapa é um adapter em memória injetável para desenvolvimento e testes; não é uma solução de produção.
 
 ## Próximas fases
 

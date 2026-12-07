@@ -4,12 +4,18 @@ const userRepositoryFactory = require('./repositories/userRepository');
 const transactionRepositoryFactory = require('./repositories/transactionRepository');
 const auditRepositoryFactory = require('./repositories/auditRepository');
 const operationHistoryRepositoryFactory = require('./repositories/operationHistoryRepository');
+const deviceRepositoryFactory = require('./repositories/deviceRepository');
+const { createInMemoryDeviceTaskQueue } = require('./services/inMemoryDeviceTaskQueue');
+const { createDeviceService } = require('./services/deviceService');
+const { createDeviceTaskService } = require('./services/deviceTaskService');
 const { createOperationQueries } = require('./queries/operationQueries');
 const { createOperationService: operationServiceFactory } = require('./services/operationService');
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const transactionRoutes = require('./routes/transactions');
 const dashboardRoutes = require('./routes/dashboard');
+const deviceRoutes = require('./routes/devices');
+const deviceTaskRoutes = require('./routes/deviceTasks');
 const errorHandler = require('./middleware/errors');
 const { originProtection } = require('./middleware/csrf');
 
@@ -18,10 +24,14 @@ function createApp(overrides = {}) {
     userRepository: overrides.userRepository || userRepositoryFactory(),
     transactionRepository: overrides.transactionRepository || transactionRepositoryFactory(),
     auditRepository: overrides.auditRepository || auditRepositoryFactory(),
-    historyRepository: overrides.historyRepository || operationHistoryRepositoryFactory()
+    historyRepository: overrides.historyRepository || operationHistoryRepositoryFactory(),
+    deviceRepository: overrides.deviceRepository || deviceRepositoryFactory()
   };
   dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
   dependencies.operationQueries = overrides.operationQueries || createOperationQueries(dependencies);
+  dependencies.deviceTaskQueue = overrides.deviceTaskQueue || (process.env.NODE_ENV === 'production' ? null : createInMemoryDeviceTaskQueue());
+  dependencies.deviceService = overrides.deviceService || createDeviceService(dependencies);
+  dependencies.deviceTaskService = overrides.deviceTaskService || createDeviceTaskService(dependencies);
   const app = express();
 
   app.use(express.json({ limit: '10kb' }));
@@ -33,6 +43,8 @@ function createApp(overrides = {}) {
   app.use('/api/auth', authRoutes(dependencies));
   app.use('/api/users', userRoutes(dependencies));
   app.use('/api/dashboard', dashboardRoutes(dependencies));
+  app.use('/api/devices', deviceRoutes(dependencies));
+  app.use('/api/device/tasks', deviceTaskRoutes(dependencies));
   app.use('/api/transactions', transactionRoutes(dependencies));
   app.use(errorHandler);
 
