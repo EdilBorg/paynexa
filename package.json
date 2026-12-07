@@ -10,6 +10,7 @@
     "dev": "node --watch backend/src/server.js",
     "db:migrate": "node backend/src/db/migrate.js",
     "admin:bootstrap": "node backend/src/cli/bootstrapAdmin.js",
+    "worker:devices": "node backend/src/workers/deviceTaskWorker.js",
     "test": "node --test",
     "test:watch": "node --test --watch"
   },
@@ -17,9 +18,10 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
+    "bullmq": "^6.7.13",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "ioredis": "^6.1.1",
     "pg": "^8.13.1"
-  },
-  "devDependencies": {}
+  }
 }

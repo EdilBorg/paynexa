@@ -30,6 +30,7 @@ Os repositories continuam injetáveis nos testes, que usam memória. A integraç
 - Dashboards administrativo e operacional com agregações, evolução por período e atividade recente.
 - Histórico paginado com pesquisa, filtros, ordenação e detalhes seguros de eventos e tentativas.
 - Infraestrutura inicial de dispositivos com credencial individual, revogação, isolamento por conta e contratos de tarefas.
+- Adapter Redis/BullMQ para tarefas temporárias, com TTL, lease, recuperação e retries; a persistência Redis real ainda depende de ambiente autorizado.
 - Frontend vanilla responsivo para registo, login, sessão, logout, estados de conta, dashboards e histórico.
 
 ## Primeiro administrador
@@ -80,7 +81,7 @@ cp .env.example .env
 npm start
 ```
 
-Variáveis importantes: `NODE_ENV`, `PORT`, `AUTH_SECRET`, `APP_ORIGIN` e `DATABASE_URL`. O `.env` é ignorado pelo Git; use `.env.example` apenas como referência.
+Variáveis importantes: `NODE_ENV`, `PORT`, `AUTH_SECRET`, `APP_ORIGIN`, `DATABASE_URL`, `REDIS_URL`, `REDIS_PREFIX`, `REDIS_TLS`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TASK_TTL_SECONDS`, `REDIS_TASK_LEASE_MS`, `REDIS_RETRY_BASE_MS` e `REDIS_TASK_RECOVERY_INTERVAL_MS`. O `.env` é ignorado pelo Git; use `.env.example` apenas como referência.
 
 ## Testes
 
@@ -94,7 +95,9 @@ PostgreSQL, migrações, Redis, BullMQ, MacroDroid e deploy não são executados
 
 A migração declarativa `002_phase2_operation_foundation.sql` contém a base futura para chaves idempotentes, tentativas e eventos operacionais. Ela não foi executada nesta etapa.
 
-A migração declarativa `003_devices.sql` define o armazenamento do hash das credenciais dos dispositivos. Também não foi executada. A fila desta etapa é um adapter em memória injetável para desenvolvimento e testes; não é uma solução de produção.
+A migração declarativa `003_devices.sql` define o armazenamento do hash das credenciais dos dispositivos. Também não foi executada. O adapter em memória continua disponível para desenvolvimento e testes; o adapter Redis/BullMQ requer Redis configurado e não foi validado contra um Redis real nesta etapa.
+
+Em ambiente de produção, o processo HTTP seleciona Redis apenas quando `REDIS_URL` está configurada. O processo de recuperação separado pode ser iniciado com `npm run worker:devices`. O worker recupera leases expirados; não executa operações financeiras nem integra o Automate.
 
 ## Próximas fases
 

@@ -6,6 +6,8 @@ const auditRepositoryFactory = require('./repositories/auditRepository');
 const operationHistoryRepositoryFactory = require('./repositories/operationHistoryRepository');
 const deviceRepositoryFactory = require('./repositories/deviceRepository');
 const { createInMemoryDeviceTaskQueue } = require('./services/inMemoryDeviceTaskQueue');
+const { createRedisDeviceTaskQueue } = require('./services/redisDeviceTaskQueue');
+const redisConfig = require('./config/redis');
 const { createDeviceService } = require('./services/deviceService');
 const { createDeviceTaskService } = require('./services/deviceTaskService');
 const { createOperationQueries } = require('./queries/operationQueries');
@@ -29,7 +31,9 @@ function createApp(overrides = {}) {
   };
   dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
   dependencies.operationQueries = overrides.operationQueries || createOperationQueries(dependencies);
-  dependencies.deviceTaskQueue = overrides.deviceTaskQueue || (process.env.NODE_ENV === 'production' ? null : createInMemoryDeviceTaskQueue());
+  dependencies.deviceTaskQueue = overrides.deviceTaskQueue || (process.env.NODE_ENV === 'production'
+    ? (redisConfig.redisUrl ? createRedisDeviceTaskQueue() : null)
+    : createInMemoryDeviceTaskQueue());
   dependencies.deviceService = overrides.deviceService || createDeviceService(dependencies);
   dependencies.deviceTaskService = overrides.deviceTaskService || createDeviceTaskService(dependencies);
   const app = express();
@@ -39,7 +43,12 @@ function createApp(overrides = {}) {
   app.use(express.static(path.resolve(__dirname, '../../frontend/public')));
   app.use('/api', originProtection);
 
-  app.get('/health', (_request, response) => response.status(200).json({ status: 'ok' }));
+  app.get('/health', async (_request, response) => {
+    try {
+      if (dependencies.deviceTaskQueue?.health && !(await dependencies.deviceTaskQueue.health())) return response.status(503).json({ status: 'degraded', redis: 'unavailable' });
+      return response.status(200).json({ status: 'ok' });
+    } catch { return response.status(503).json({ status: 'degraded', redis: 'unavailable' }); }
+  });
   app.use('/api/auth', authRoutes(dependencies));
   app.use('/api/users', userRoutes(dependencies));
   app.use('/api/dashboard', dashboardRoutes(dependencies));
