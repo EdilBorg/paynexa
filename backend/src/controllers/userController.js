@@ -1,11 +1,13 @@
 const ALLOWED_STATUSES = new Set(['PENDING', 'ACTIVE', 'SUSPENDED']);
 const { validateEmolaNumber } = require('../security/validation');
+const { createApiKeyService } = require('../services/apiKeyService');
 
 function publicSettings(settings = {}) {
   return { emolaNumber: typeof settings.emola_number === 'string' ? settings.emola_number : null };
 }
 
 function controller({ userRepository, auditRepository }) {
+  const apiKeyService = createApiKeyService({ userRepository });
   return {
     async list(_request, response, next) {
       try {
@@ -64,6 +66,15 @@ function controller({ userRepository, auditRepository }) {
       } catch (error) {
         return next(error);
       }
+    },
+    async getOwnApiKey(request, response, next) {
+      try { return response.json({ apiKey: await apiKeyService.status(request.user.id) }); } catch (error) { return next(error); }
+    },
+    async createOwnApiKey(request, response, next) {
+      try { return response.status(201).json({ apiKey: await apiKeyService.generate(request.user) }); } catch (error) { return next(error); }
+    },
+    async revokeOwnApiKey(request, response, next) {
+      try { return response.json({ apiKey: await apiKeyService.revoke(request.user) }); } catch (error) { return next(error); }
     }
   };
 }

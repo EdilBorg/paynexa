@@ -46,3 +46,9 @@ test('normal accounts hide devices and the dashboard warning follows e-Mola sett
   assert.match(app, /role.*ADMIN.*devices|devices.*role.*ADMIN/s);
   for (const marker of ['emola-dashboard-notice', 'Configure o seu número e-Mola', 'Configurar agora', 'DELETE']) assert.match(app, new RegExp(marker));
 });
+
+test('settings exposes API key management without embedding secrets', () => {
+  for (const endpoint of ['/api/users/me/api-key']) assert.match(app, new RegExp(endpoint.replaceAll('/', '\\/')));
+  for (const marker of ['api-key-settings', 'Gerar API key', 'Revogar credencial', 'Copiar chave', 'apiKey']) assert.match(app, new RegExp(marker));
+  assert.doesNotMatch(html, /api[_-]?key|pnx_live_/i);
+});

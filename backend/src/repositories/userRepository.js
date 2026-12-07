@@ -77,6 +77,42 @@ function repository(client = pool) {
         [userId]
       );
       return result.rows[0]?.settings || {};
+    },
+    async createApiKey({ userId, keyPrefix, keySalt, keyHash }) {
+      const result = await client.query(
+        `INSERT INTO api_keys (user_id, key_prefix, key_salt, key_hash)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, user_id, key_prefix, status, created_at, revoked_at`,
+        [userId, keyPrefix, keySalt, keyHash]
+      );
+      return result.rows[0];
+    },
+    async getApiKeyStatus(userId) {
+      const result = await client.query(
+        `SELECT id, user_id, key_prefix, key_salt, key_hash, status, created_at, revoked_at
+         FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
+        [userId]
+      );
+      return result.rows[0] || null;
+    },
+    async findActiveApiKeyByPrefix(keyPrefix) {
+      const result = await client.query(
+        `SELECT api_keys.id, api_keys.user_id, api_keys.key_prefix, api_keys.key_salt, api_keys.key_hash,
+                api_keys.status, api_keys.created_at, users.name, users.email, users.role, users.status AS user_status
+         FROM api_keys JOIN users ON users.id = api_keys.user_id
+         WHERE api_keys.key_prefix = $1 AND api_keys.status = 'ACTIVE'`,
+        [keyPrefix]
+      );
+      return result.rows;
+    },
+    async revokeApiKey(userId) {
+      const result = await client.query(
+        `UPDATE api_keys SET status = 'REVOKED', revoked_at = now()
+         WHERE user_id = $1 AND status = 'ACTIVE'
+         RETURNING id, user_id, key_prefix, status, created_at, revoked_at`,
+        [userId]
+      );
+      return result.rows[0] || null;
     }
   };
 }

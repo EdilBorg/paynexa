@@ -27,7 +27,8 @@ function createApp(overrides = {}) {
     transactionRepository: overrides.transactionRepository || transactionRepositoryFactory(),
     auditRepository: overrides.auditRepository || auditRepositoryFactory(),
     historyRepository: overrides.historyRepository || operationHistoryRepositoryFactory(),
-    deviceRepository: overrides.deviceRepository || deviceRepositoryFactory()
+    deviceRepository: overrides.deviceRepository || deviceRepositoryFactory(),
+    apiRateLimitOptions: overrides.apiRateLimitOptions
   };
   dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
   dependencies.operationQueries = overrides.operationQueries || createOperationQueries(dependencies);
