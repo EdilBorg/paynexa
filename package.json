@@ -12,6 +12,7 @@
     "admin:bootstrap": "node backend/src/cli/bootstrapAdmin.js",
     "worker:devices": "node backend/src/workers/deviceTaskWorker.js",
     "test": "node --test",
+    "test:redis:integration": "node scripts/run-redis-integration.js",
     "test:watch": "node --test --watch"
   },
   "engines": {

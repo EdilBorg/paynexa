@@ -93,6 +93,18 @@ Os testes usam `node:test`, HTTP local e repositories em memória. Cobrem autent
 
 PostgreSQL, migrações e Redis real não são executados nem validados nesta fase. MacroDroid e deploy continuam fora do escopo.
 
+### Testes de integração Redis
+
+Os testes de integração reais requerem `redis-server` e `redis-cli` instalados localmente. O comando seguinte inicia uma instância temporária apenas em `127.0.0.1`, numa porta livre, com AOF e um diretório temporário exclusivo:
+
+```bash
+npm run test:redis:integration
+```
+
+A suíte utiliza um prefixo aleatório por execução e subprefixos por teste. Não executa `FLUSHDB`, não usa a instância Redis do sistema e remove as chaves do próprio namespace e os recursos temporários no final. A execução é serial porque um dos cenários reinicia a instância Redis para validar a recuperação AOF.
+
+Os testes reais cobrem concorrência de claims, isolamento, persistência entre adapters, recuperação AOF, leases, locks, retries, TTL, falhas de conexão e reinício do worker. PostgreSQL continua fora destes testes.
+
 A migração declarativa `002_phase2_operation_foundation.sql` contém a base futura para chaves idempotentes, tentativas e eventos operacionais. Ela não foi executada nesta etapa.
 
 A migração declarativa `003_devices.sql` define o armazenamento do hash das credenciais dos dispositivos. Também não foi executada. O adapter em memória continua disponível para desenvolvimento e testes; o adapter Redis requer Redis configurado e não foi validado contra um Redis real nesta etapa. Redis é a única fonte de verdade da fila; BullMQ não é utilizado.
