@@ -1,6 +1,13 @@
 const { assertTransition } = require('../domain/transactionStates');
 
 function controller({ transactionRepository, auditRepository, operationService }) {
+  async function recordRejection(request, error) {
+    if (!request.user || error.auditRecorded || !Number.isInteger(error.statusCode) || error.statusCode < 400 || error.statusCode >= 500) return;
+    try {
+      await auditRepository.record({ actorUserId: request.user.id, targetUserId: request.user.id, action: 'TRANSACTION_REJECTED', entityType: 'TRANSACTION', details: { reasonCode: error.statusCode === 409 ? 'IDEMPOTENCY_CONFLICT' : 'VALIDATION_OR_AUTHORIZATION_FAILED' } });
+    } catch { /* A rejeição não deve expor nem substituir o erro original. */ }
+  }
+
   return {
     async list(request, response, next) {
       try {
@@ -22,6 +29,7 @@ function controller({ transactionRepository, auditRepository, operationService }
           error.statusCode = 400;
           error.message = error.message || 'Dados de operação inválidos.';
         }
+        await recordRejection(request, error);
         return next(error);
       }
     },

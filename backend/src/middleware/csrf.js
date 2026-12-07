@@ -37,4 +37,17 @@ function csrfProtection(request, response, next) {
   return next();
 }
 
-module.exports = { csrfProtection, originProtection, isAllowedOrigin };
+function csrfProtectionWithAudit(auditRepository) {
+  return async (request, response, next) => {
+    if (!MUTATING_METHODS.has(request.method)) return next();
+    if (!isAllowedOrigin(request)) return response.status(403).json({ error: 'Origem não autorizada.' });
+    if (!request.user) return next();
+    if (verifyCsrfToken(request.sessionToken, request.get('x-csrf-token'))) return next();
+    try {
+      await auditRepository.record({ actorUserId: request.user.id, targetUserId: request.user.id, action: 'TRANSACTION_REJECTED', entityType: 'TRANSACTION', details: { reasonCode: 'CSRF_INVALID' } });
+    } catch { /* A rejeição de segurança mantém-se mesmo sem persistência de auditoria. */ }
+    return response.status(403).json({ error: 'Token CSRF inválido.' });
+  };
+}
+
+module.exports = { csrfProtection, csrfProtectionWithAudit, originProtection, isAllowedOrigin };

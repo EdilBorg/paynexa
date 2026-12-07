@@ -37,6 +37,7 @@ test('contrato de operação normaliza entrada e saída sem payload temporário'
     createdAt: '2026-12-07T00:00:00.000Z', updatedAt: '2026-12-07T00:00:00.000Z'
   });
   assert.equal('metadata' in toOperationResponse(operation()), false);
+  assert.deepEqual(toOperationResponse(operation({ result: { approved: true, nested: { O1: 'temporary', token: 'secret' } } })).result, { approved: true, nested: {} });
 });
 
 test('contratos de histórico e tentativa aceitam apenas campos seguros', () => {
@@ -93,6 +94,17 @@ test('idempotência devolve a operação original e protege concorrência', asyn
   const numericReplay = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: payload });
   assert.equal(numericReplay.created, false);
   await assert.rejects(() => service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: { ...payload, amount: 99 } }), /idempotência/);
+});
+
+test('falhas de auditoria ou histórico não desfazem a operação já persistida', async () => {
+  const stored = [];
+  const transactionRepository = {
+    async findByIdempotencyKey() { return null; },
+    async create(values) { const created = operation({ id: 'op-failure-safe', merchant_id: values.merchantId, idempotency_key: values.idempotencyKey, reference: values.reference, amount: values.amount, currency: values.currency }); stored.push(created); return created; }
+  };
+  const service = createOperationService({ transactionRepository, auditRepository: { async record() { throw new Error('audit unavailable'); } }, historyRepository: { async recordEvent() { throw new Error('history unavailable'); } } });
+  const result = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'safe-failure', operation: { reference: 'SAFE', amount: 5, currency: 'MZN' } });
+  assert.equal(result.created, true); assert.equal(result.operation.id, 'op-failure-safe'); assert.equal(stored.length, 1);
 });
 
 test('consultas mantêm escopo, histórico, tentativas e resumo separados', async () => {

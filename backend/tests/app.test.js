@@ -5,6 +5,7 @@ const { createApp } = require('../src/app');
 function makeRepositories() {
   const users = new Map();
   const audits = [];
+  const historyEvents = [];
   const transactions = [
     { id: 'tx-1', merchant_id: 'merchant-1', reference: 'M1', amount: '10.00', currency: 'MZN', status: 'PENDING' },
     { id: 'tx-2', merchant_id: 'merchant-2', reference: 'M2', amount: '20.00', currency: 'MZN', status: 'PENDING' }
@@ -57,8 +58,9 @@ function makeRepositories() {
       }
     },
     auditRepository: { async record(entry) { audits.push(entry); } },
-    historyRepository: { async recordEvent() {}, async listForOperation() { return []; }, async listAttempts() { return []; } },
-    audits
+    historyRepository: { async recordEvent(event) { historyEvents.push(event); }, async listForOperation() { return []; }, async listAttempts() { return []; } },
+    audits,
+    historyEvents
   };
 }
 
@@ -250,6 +252,52 @@ test('origem não autorizada é rejeitada e alterações de estado são auditada
     body: JSON.stringify({ status: 'PENDING' })
   });
   assert.equal(invalid.response.status, 400);
+});
+
+test('receção válida audita apenas dados seguros e começa em PENDING', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await register(context, 'Merchant One', 'intake-valid@example.com');
+  const user = [...context.users.values()][0]; user.status = 'ACTIVE';
+  const loggedIn = await login(context, user.email); const csrfToken = (await csrf(context, loggedIn.cookie)).body.csrfToken;
+  const result = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'intake-valid' }, body: JSON.stringify({ reference: 'SAFE-001', amount: 42.5, currency: 'MZN', metadata: { channel: 'api' } }) });
+  assert.equal(result.response.status, 201); assert.equal(result.body.transaction.status, 'PENDING');
+  assert.equal('metadata' in result.body.transaction, false); assert.equal('merchant_id' in result.body.transaction, false);
+  assert.equal(context.audits.at(-1).action, 'TRANSACTION_RECEIVED'); assert.equal(context.historyEvents.at(-1).eventType, 'RECEIVED');
+  assert.doesNotMatch(JSON.stringify(context.audits), /SAFE-001|42\.5|MZN|channel|password|token/i);
+});
+
+test('replay e conflito de idempotência são auditados sem duplicar receção', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await register(context, 'Merchant One', 'intake-replay@example.com'); const user = [...context.users.values()][0]; user.status = 'ACTIVE';
+  const loggedIn = await login(context, user.email); const csrfToken = (await csrf(context, loggedIn.cookie)).body.csrfToken;
+  const headers = { cookie: loggedIn.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'same-key' }; const body = { reference: 'REPLAY-001', amount: 10, currency: 'MZN' };
+  assert.equal((await request(context.baseUrl, '/api/transactions', { method: 'POST', headers, body: JSON.stringify(body) })).response.status, 201);
+  assert.equal((await request(context.baseUrl, '/api/transactions', { method: 'POST', headers, body: JSON.stringify(body) })).response.status, 200);
+  const conflict = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers, body: JSON.stringify({ ...body, amount: 11 }) });
+  assert.equal(conflict.response.status, 409);
+  assert.equal(context.audits.filter((entry) => entry.action === 'TRANSACTION_RECEIVED').length, 1);
+  assert.equal(context.audits.some((entry) => entry.action === 'TRANSACTION_IDEMPOTENCY_REPLAY'), true);
+  assert.equal(context.audits.some((entry) => entry.action === 'TRANSACTION_IDEMPOTENCY_CONFLICT'), true);
+  assert.doesNotMatch(JSON.stringify(context.audits), /REPLAY-001|same-key|11/);
+});
+
+test('receção rejeita chave, campos e metadata sensível sem persistir a operação', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await register(context, 'Merchant One', 'intake-invalid@example.com'); const user = [...context.users.values()][0]; user.status = 'ACTIVE';
+  const loggedIn = await login(context, user.email); const csrfToken = (await csrf(context, loggedIn.cookie)).body.csrfToken;
+  const headers = { cookie: loggedIn.cookie, 'x-csrf-token': csrfToken };
+  const cases = [
+    [{ reference: 'NO-KEY', amount: 10, currency: 'MZN' }, 400],
+    [{ reference: '', amount: 10, currency: 'MZN', metadata: {} }, 400],
+    [{ reference: 'BAD-AMOUNT', amount: 0, currency: 'MZN' }, 400],
+    [{ reference: 'BAD-CURRENCY', amount: 10, currency: 'EURO' }, 400],
+    [{ reference: 'BAD-FIELD', amount: 10, currency: 'MZN', password: 'secret' }, 400],
+    [{ reference: 'BAD-METADATA', amount: 10, currency: 'MZN', metadata: { nested: { password: 'secret' } } }, 400]
+  ];
+  for (const [index, [body, status]] of cases.entries()) { const result = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers: { ...headers, ...(index > 0 && body.reference ? { 'idempotency-key': body.reference } : {}) }, body: JSON.stringify(body) }); assert.equal(result.response.status, status); }
+  assert.equal(context.transactions.length, 2);
+  assert.equal(context.audits.some((entry) => entry.action === 'TRANSACTION_REJECTED'), true);
+  assert.doesNotMatch(JSON.stringify(context.audits), /secret|password|BAD-METADATA/i);
 });
 
 test('frontend básico é servido com os fluxos pedidos', async (t) => {

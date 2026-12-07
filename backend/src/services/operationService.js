@@ -26,6 +26,11 @@ function createConflictError() {
 function createOperationService({ transactionRepository, auditRepository, historyRepository = null }) {
   const locks = new Map();
 
+  async function recordSafely(repository, entry, method) {
+    if (!repository || typeof repository[method] !== 'function') return;
+    try { await repository[method](entry); } catch { /* A operação persistida não deve ser revertida por uma falha de telemetria. */ }
+  }
+
   async function receive({ merchantId, idempotencyKey, operation }) {
     const input = validateOperationRequest({ ...(operation || {}), idempotencyKey });
     const lockKey = `${merchantId}:${input.idempotencyKey}`;
@@ -33,7 +38,13 @@ function createOperationService({ transactionRepository, auditRepository, histor
     const current = previous.catch(() => undefined).then(async () => {
       const existing = await transactionRepository.findByIdempotencyKey(merchantId, input.idempotencyKey);
       if (existing) {
-        if (fingerprint(existing) !== fingerprint(input)) throw createConflictError();
+        if (fingerprint(existing) !== fingerprint(input)) {
+          const error = createConflictError();
+          await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_IDEMPOTENCY_CONFLICT', entityType: 'TRANSACTION', entityId: existing.id, details: { reasonCode: 'IDEMPOTENCY_CONTENT_MISMATCH' } }, 'record');
+          error.auditRecorded = true;
+          throw error;
+        }
+        await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_IDEMPOTENCY_REPLAY', entityType: 'TRANSACTION', entityId: existing.id, details: { reasonCode: 'IDEMPOTENCY_REPLAY' } }, 'record');
         return { created: false, operation: toOperationResponse(existing) };
       }
       let created;
@@ -43,11 +54,17 @@ function createOperationService({ transactionRepository, auditRepository, histor
         if (error.code !== '23505') throw error;
         const concurrent = await transactionRepository.findByIdempotencyKey(merchantId, input.idempotencyKey);
         if (!concurrent) throw error;
-        if (fingerprint(concurrent) !== fingerprint(input)) throw createConflictError();
+        if (fingerprint(concurrent) !== fingerprint(input)) {
+          const conflict = createConflictError();
+          await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_IDEMPOTENCY_CONFLICT', entityType: 'TRANSACTION', entityId: concurrent.id, details: { reasonCode: 'IDEMPOTENCY_CONTENT_MISMATCH' } }, 'record');
+          conflict.auditRecorded = true;
+          throw conflict;
+        }
+        await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_IDEMPOTENCY_REPLAY', entityType: 'TRANSACTION', entityId: concurrent.id, details: { reasonCode: 'IDEMPOTENCY_REPLAY' } }, 'record');
         return { created: false, operation: toOperationResponse(concurrent) };
       }
-      await auditRepository.record({ actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_RECEIVED', entityType: 'TRANSACTION', entityId: created.id });
-      if (historyRepository) await historyRepository.recordEvent({ operationId: created.id, eventType: 'RECEIVED', toStatus: created.status || 'PENDING', reasonCode: 'idempotent_intake' });
+      await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_RECEIVED', entityType: 'TRANSACTION', entityId: created.id }, 'record');
+      await recordSafely(historyRepository, { operationId: created.id, eventType: 'RECEIVED', toStatus: created.status || 'PENDING', reasonCode: 'idempotent_intake' }, 'recordEvent');
       return { created: true, operation: toOperationResponse(created) };
     });
     locks.set(lockKey, current);

@@ -3,6 +3,13 @@ const { FAILURE_CLASSES, classifyFailure } = require('./transactionStates');
 
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
+function sanitizeResult(value, depth = 0) {
+  if (depth > 5 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => sanitizeResult(item, depth + 1));
+  const forbidden = new Set(['n', 's', 'o1', 'o2', 'password', 'secret', 'token', 'credential', 'credentials', 'pin', 'otp', 'cvv', 'cvc']);
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !forbidden.has(key.toLowerCase())).slice(0, 50).map(([key, item]) => [key, sanitizeResult(item, depth + 1)]));
+}
+
 function validateOperationRequest({ idempotencyKey, ...body } = {}) {
   const key = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
   if (!IDEMPOTENCY_KEY.test(key)) throw new Error('Chave de idempotência inválida.');
@@ -17,7 +24,7 @@ function toOperationResponse(operation) {
     amount: operation.amount,
     currency: operation.currency,
     status: operation.status,
-    result: operation.result ?? null,
+    result: sanitizeResult(operation.result ?? null),
     createdAt: operation.created_at ?? operation.createdAt,
     updatedAt: operation.updated_at ?? operation.updatedAt
   };

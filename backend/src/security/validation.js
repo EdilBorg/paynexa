@@ -1,5 +1,6 @@
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FORBIDDEN_OPERATION_KEYS = new Set(['n', 's', 'o1', 'o2']);
+const FORBIDDEN_SENSITIVE_KEYS = new Set(['password', 'passcode', 'secret', 'token', 'access_token', 'api_key', 'client_secret', 'credential', 'credentials', 'pin', 'otp', 'cvv', 'cvc', 'approval_code', 'authorization_code', 'private_key']);
 const MAX_METADATA_DEPTH = 5;
 const MAX_METADATA_KEYS = 50;
 const MAX_METADATA_BYTES = 8 * 1024;
@@ -16,6 +17,9 @@ function validateMetadata(metadata) {
     for (const [key, child] of Object.entries(value)) {
       if (FORBIDDEN_OPERATION_KEYS.has(key.toLowerCase())) {
         throw new Error('Dados operacionais temporários não podem ser persistidos.');
+      }
+      if (FORBIDDEN_SENSITIVE_KEYS.has(key.toLowerCase())) {
+        throw new Error('Credenciais e dados sensíveis não podem ser enviados na operação.');
       }
       keyCount += 1;
       if (keyCount > MAX_METADATA_KEYS) throw new Error('A metadata excede o limite de chaves.');
