@@ -78,7 +78,7 @@ Cada etapa exige `Idempotency-Key`. Repetir a mesma chave com os mesmos dados de
 
 ## Segurança
 
-Os valores são tratados como dados operacionais não relacionados com autenticação financeira. São encriptados com AES-256-GCM antes da persistência no PostgreSQL; a chave fica em `OPERATIONS_ENCRYPTION_KEY`, fora da base de dados. Não são escritos em logs nem devolvidos em respostas públicas. Em produção, sirva a API exclusivamente sobre HTTPS.
+Os valores são tratados como dados operacionais não relacionados com autenticação financeira. Não são escritos em logs nem devolvidos em respostas públicas. Em produção, sirva a API exclusivamente sobre HTTPS.
 
 As chamadas não fazem retransmissão automática de PINs, OTPs ou credenciais. A associação ao dispositivo usa o dispositivo ativo autorizado já existente na conta; esta fase não cria um novo protocolo de dispositivo.
 
