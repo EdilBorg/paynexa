@@ -45,6 +45,7 @@ function createApp(overrides = {}) {
 
   app.get('/health', async (_request, response) => {
     try {
+      if (process.env.NODE_ENV === 'production' && !dependencies.deviceTaskQueue?.health) return response.status(503).json({ status: 'degraded', redis: 'unavailable' });
       if (dependencies.deviceTaskQueue?.health && !(await dependencies.deviceTaskQueue.health())) return response.status(503).json({ status: 'degraded', redis: 'unavailable' });
       return response.status(200).json({ status: 'ok' });
     } catch { return response.status(503).json({ status: 'degraded', redis: 'unavailable' }); }

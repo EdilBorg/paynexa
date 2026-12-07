@@ -30,7 +30,7 @@ Os repositories continuam injetáveis nos testes, que usam memória. A integraç
 - Dashboards administrativo e operacional com agregações, evolução por período e atividade recente.
 - Histórico paginado com pesquisa, filtros, ordenação e detalhes seguros de eventos e tentativas.
 - Infraestrutura inicial de dispositivos com credencial individual, revogação, isolamento por conta e contratos de tarefas.
-- Adapter Redis/BullMQ para tarefas temporárias, com TTL, lease, recuperação e retries; a persistência Redis real ainda depende de ambiente autorizado.
+- Adapter Redis para tarefas temporárias, com TTL, lease renovável, recuperação, limpeza de índices e retries; a persistência Redis real ainda depende de ambiente autorizado.
 - Frontend vanilla responsivo para registo, login, sessão, logout, estados de conta, dashboards e histórico.
 
 ## Primeiro administrador
@@ -81,7 +81,7 @@ cp .env.example .env
 npm start
 ```
 
-Variáveis importantes: `NODE_ENV`, `PORT`, `AUTH_SECRET`, `APP_ORIGIN`, `DATABASE_URL`, `REDIS_URL`, `REDIS_PREFIX`, `REDIS_TLS`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TASK_TTL_SECONDS`, `REDIS_TASK_LEASE_MS`, `REDIS_RETRY_BASE_MS` e `REDIS_TASK_RECOVERY_INTERVAL_MS`. O `.env` é ignorado pelo Git; use `.env.example` apenas como referência.
+Variáveis importantes: `NODE_ENV`, `PORT`, `AUTH_SECRET`, `APP_ORIGIN`, `DATABASE_URL`, `REDIS_URL`, `REDIS_PREFIX`, `REDIS_TLS`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TASK_TTL_SECONDS`, `REDIS_TASK_LEASE_MS`, `REDIS_RETRY_BASE_MS`, `REDIS_TASK_RECOVERY_INTERVAL_MS`, `REDIS_LOCK_LEASE_MS`, `REDIS_LOCK_RENEW_MS` e `REDIS_CLEANUP_BATCH_SIZE`. O `.env` é ignorado pelo Git; use `.env.example` apenas como referência.
 
 ## Testes
 
@@ -91,14 +91,14 @@ npm test
 
 Os testes usam `node:test`, HTTP local e repositories em memória. Cobrem autenticação, permissões, estados de conta, isolamento entre comerciantes, CSRF, origens não autorizadas, metadata recursiva, bootstrap administrativo, transições, auditoria e presença do frontend.
 
-PostgreSQL, migrações, Redis, BullMQ, MacroDroid e deploy não são executados nem validados nesta fase.
+PostgreSQL, migrações e Redis real não são executados nem validados nesta fase. MacroDroid e deploy continuam fora do escopo.
 
 A migração declarativa `002_phase2_operation_foundation.sql` contém a base futura para chaves idempotentes, tentativas e eventos operacionais. Ela não foi executada nesta etapa.
 
-A migração declarativa `003_devices.sql` define o armazenamento do hash das credenciais dos dispositivos. Também não foi executada. O adapter em memória continua disponível para desenvolvimento e testes; o adapter Redis/BullMQ requer Redis configurado e não foi validado contra um Redis real nesta etapa.
+A migração declarativa `003_devices.sql` define o armazenamento do hash das credenciais dos dispositivos. Também não foi executada. O adapter em memória continua disponível para desenvolvimento e testes; o adapter Redis requer Redis configurado e não foi validado contra um Redis real nesta etapa. Redis é a única fonte de verdade da fila; BullMQ não é utilizado.
 
 Em ambiente de produção, o processo HTTP seleciona Redis apenas quando `REDIS_URL` está configurada. O processo de recuperação separado pode ser iniciado com `npm run worker:devices`. O worker recupera leases expirados; não executa operações financeiras nem integra o Automate.
 
 ## Próximas fases
 
-Ficam reservados para fases posteriores: validação de PostgreSQL e migrações, filas temporárias, Redis/BullMQ, workers, páginas de vendas, dispositivos, integrações comerciais, notificações e infraestrutura de deploy.
+Ficam reservados para fases posteriores: validação de PostgreSQL e migrações, integração de produção com Automate, páginas de vendas, integrações comerciais, notificações e infraestrutura de deploy.

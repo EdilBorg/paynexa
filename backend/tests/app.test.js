@@ -110,6 +110,19 @@ test('registo cria conta PENDING sem expor a palavra-passe', async (t) => {
   assert.equal('password' in result.body.user, false);
 });
 
+test('produção sem Redis configurado fica degradada', async (t) => {
+  const previous = process.env.NODE_ENV;
+  delete process.env.REDIS_URL;
+  process.env.NODE_ENV = 'production';
+  const app = createApp();
+  const server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => { process.env.NODE_ENV = previous; return new Promise((resolve) => server.close(resolve)); });
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/health`);
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).redis, 'unavailable');
+});
+
 test('login correto cria sessão e logout invalida-a', async (t) => {
   const context = await setup(); t.after(context.close);
   await register(context, 'Merchant One', 'one@example.com');
