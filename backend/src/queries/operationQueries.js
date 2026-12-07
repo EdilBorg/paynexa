@@ -55,7 +55,7 @@ function matches(record, filters) {
   const created = new Date(rawValue(record, 'created_at')).getTime();
   const query = filters.q?.toLowerCase();
   if (filters.status && rawValue(record, 'status') !== filters.status) return false;
-  if (query && !String(rawValue(record, 'reference') || '').toLowerCase().includes(query) && !String(rawValue(record, 'id') || '').toLowerCase().includes(query)) return false;
+  if (query && !String(rawValue(record, 'id') || '').toLowerCase().includes(query)) return false;
   if (filters.from && created < Date.parse(filters.from)) return false;
   if (filters.to && created > Date.parse(filters.to)) return false;
   return true;
@@ -68,15 +68,14 @@ function sortRecords(records, filters) {
 }
 function calculateSummary(records, filters = {}) {
   const counts = { total: records.length, pending: 0, processing: 0, completed: 0, failed: 0, cancelled: 0 };
-  let volume = 0; const periods = new Map();
+  const periods = new Map();
   for (const record of records) {
     const status = String(rawValue(record, 'status') || '').toLowerCase();
     if (Object.hasOwn(counts, status)) counts[status] += 1;
-    const amount = Number(rawValue(record, 'amount')) || 0; volume += amount;
     const period = rawValue(record, 'created_at') ? new Date(rawValue(record, 'created_at')).toISOString().slice(0, 10) : 'unknown';
-    const item = periods.get(period) || { period, total: 0, volume: 0 }; item.total += 1; item.volume += amount; periods.set(period, item);
+    const item = periods.get(period) || { period, total: 0 }; item.total += 1; periods.set(period, item);
   }
-  return { ...counts, volume: Number(volume.toFixed(2)), successRate: counts.total ? Number(((counts.completed / counts.total) * 100).toFixed(2)) : 0, byPeriod: [...periods.values()].sort((a, b) => a.period.localeCompare(b.period)).map((item) => ({ ...item, volume: Number(item.volume.toFixed(2)) })), period: { from: filters.from || null, to: filters.to || null } };
+  return { ...counts, successRate: counts.total ? Number(((counts.completed / counts.total) * 100).toFixed(2)) : 0, byPeriod: [...periods.values()].sort((a, b) => a.period.localeCompare(b.period)), period: { from: filters.from || null, to: filters.to || null } };
 }
 
 function createOperationQueries({ transactionRepository, historyRepository }) {

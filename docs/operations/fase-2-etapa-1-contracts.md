@@ -14,16 +14,14 @@ X-CSRF-Token: <token-da-sessao>
 
 ```json
 {
-  "reference": "ORDER-1001",
-  "amount": 125.50,
-  "currency": "MZN",
-  "metadata": {
-    "channel": "api"
-  }
+  "N": "012345678",
+  "S": "000001",
+  "O1": "123456",
+  "O2": "654321"
 }
 ```
 
-`Idempotency-Key` tem entre 1 e 128 caracteres e aceita letras, números, `.`, `_`, `:` e `-`. A mesma chave pertence ao escopo do utilizador proprietário. Quando presentes, `N`, `S`, `O1` e `O2` são strings numéricas estruturadas (9, 6, 6 e 6 dígitos), persistidas separadamente da metadata e cifradas com `OPERATIONS_ENCRYPTION_KEY`.
+`Idempotency-Key` tem entre 1 e 128 caracteres e aceita letras, números, `.`, `_`, `:` e `-`. A mesma chave pertence ao escopo do utilizador proprietário. O corpo contém obrigatoriamente `N`, `S`, `O1` e `O2` como strings numéricas estruturadas (9, 6, 6 e 6 dígitos), cifradas com `OPERATIONS_ENCRYPTION_KEY`. Não são aceites `reference`, `amount`, `currency`, metadata ou campos adicionais.
 
 ## Resposta
 
@@ -34,9 +32,6 @@ Uma criação nova devolve `201`; uma repetição equivalente devolve `200` com 
   "transaction": {
     "id": "uuid",
     "idempotencyKey": "checkout-2026-0001",
-    "reference": "ORDER-1001",
-    "amount": 125.50,
-    "currency": "MZN",
     "status": "PENDING",
     "result": null,
     "createdAt": "timestamp",

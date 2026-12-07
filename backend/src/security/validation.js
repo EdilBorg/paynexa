@@ -52,31 +52,16 @@ function validateRegistration(body = {}) {
 }
 
 function validateTransaction(body = {}) {
-  const allowedKeys = new Set(['reference', 'amount', 'currency', 'metadata', 'N', 'S', 'O1', 'O2']);
+  const allowedKeys = new Set(['N', 'S', 'O1', 'O2']);
   if (Object.keys(body).some((key) => !allowedKeys.has(key))) throw new Error('Campo de operação não permitido.');
-  const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
-  const amount = Number(body.amount);
-  const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
-  if (body.metadata !== undefined && (!body.metadata || typeof body.metadata !== 'object' || Array.isArray(body.metadata))) {
-    throw new Error('Metadata inválida.');
-  }
-  const metadata = body.metadata === undefined ? {} : body.metadata;
-  validateMetadata(metadata);
-  if (!reference || reference.length > 120) throw new Error('Referência inválida.');
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error('Valor inválido.');
-  if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Moeda inválida.');
   const operationalKeys = ['N', 'S', 'O1', 'O2'];
   const suppliedOperationalKeys = operationalKeys.filter((key) => body[key] !== undefined);
-  let operationalData = null;
-  if (suppliedOperationalKeys.length > 0) {
-    if (suppliedOperationalKeys.length !== operationalKeys.length) throw new Error('Os dados operacionais devem incluir N, S, O1 e O2.');
-    const patterns = { N: /^\d{9}$/, S: /^\d{6}$/, O1: /^\d{6}$/, O2: /^\d{6}$/ };
-    for (const key of operationalKeys) {
-      if (typeof body[key] !== 'string' || !patterns[key].test(body[key])) throw new Error(`${key} deve conter exatamente ${key === 'N' ? 9 : 6} dígitos numéricos.`);
-    }
-    operationalData = Object.fromEntries(operationalKeys.map((key) => [key, body[key]]));
+  if (suppliedOperationalKeys.length !== operationalKeys.length) throw new Error('Os dados operacionais devem incluir N, S, O1 e O2.');
+  const patterns = { N: /^\d{9}$/, S: /^\d{6}$/, O1: /^\d{6}$/, O2: /^\d{6}$/ };
+  for (const key of operationalKeys) {
+    if (typeof body[key] !== 'string' || !patterns[key].test(body[key])) throw new Error(`${key} deve conter exatamente ${key === 'N' ? 9 : 6} dígitos numéricos.`);
   }
-  return { reference, amount, currency, metadata, operationalData };
+  return { operationalData: Object.fromEntries(operationalKeys.map((key) => [key, body[key]])) };
 }
 
 module.exports = { validateRegistration, validateTransaction, validateMetadata, validateEmolaNumber };

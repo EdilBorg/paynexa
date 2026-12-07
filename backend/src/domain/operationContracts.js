@@ -20,9 +20,6 @@ function toOperationResponse(operation) {
   return {
     id: operation.id,
     idempotencyKey: operation.idempotency_key ?? operation.idempotencyKey,
-    reference: operation.reference,
-    amount: operation.amount,
-    currency: operation.currency,
     status: operation.status,
     result: sanitizeResult(operation.result ?? null),
     createdAt: operation.created_at ?? operation.createdAt,

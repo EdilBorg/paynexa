@@ -4,28 +4,11 @@ const { validateTransaction } = require('../src/security/validation');
 const { canTransition, assertTransition } = require('../src/domain/transactionStates');
 const { createFirstAdmin } = require('../src/cli/bootstrapAdmin');
 
-test('metadata não classifica chaves operacionais como credenciais', () => {
-  assert.deepEqual(validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: { nested: { N: 'temporary' }, O1: 1 } }).metadata, { nested: { N: 'temporary' }, O1: 1 });
-});
-
-test('metadata rejeita profundidade, tamanho e chaves desconhecidas da operação', () => {
-  assert.throws(
-    () => validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: [] }),
-    /Metadata inválida/
-  );
-  assert.throws(
-    () => validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: { a: { b: { c: { d: { e: { f: 1 } } } } } } }),
-    /profundidade/
-  );
-  assert.throws(
-    () => validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`key-${index}`, index])) }),
-    /chaves/
-  );
-  assert.deepEqual(validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', N: '123456789', S: '123456', O1: '000001', O2: '654321' }).operationalData, { N: '123456789', S: '123456', O1: '000001', O2: '654321' });
-  assert.deepEqual(
-    validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: { note: 'safe', items: [1, true, null] } }).metadata,
-    { note: 'safe', items: [1, true, null] }
-  );
+test('dados operacionais numéricos permanecem válidos e campos fora do contrato são rejeitados', () => {
+  assert.deepEqual(validateTransaction({ N: '123456789', S: '123456', O1: '000001', O2: '654321' }).operationalData, { N: '123456789', S: '123456', O1: '000001', O2: '654321' });
+  assert.throws(() => validateTransaction({ N: '123456789', S: '123456', O1: '000001', O2: '654321', amount: 10 }), /não permitido/);
+  assert.throws(() => validateTransaction({ N: '12345678', S: '123456', O1: '000001', O2: '654321' }), /9 dígitos/);
+  assert.throws(() => validateTransaction({ N: '123456789', S: '123456', O1: '000001' }), /quatro|N, S, O1 e O2/);
 });
 
 test('transições de operações são centralizadas e estados terminais não reabrem', () => {
@@ -42,28 +25,14 @@ test('bootstrap cria apenas o primeiro administrador e audita a ação', async (
   const audits = [];
   const userRepository = {
     async countAdmins() { return users.filter((user) => user.role === 'ADMIN').length; },
-    async create(values) {
-      const user = { id: `admin-${users.length + 1}`, ...values };
-      users.push(user);
-      return user;
-    }
+    async create(values) { const user = { id: `admin-${users.length + 1}`, ...values }; users.push(user); return user; }
   };
   const auditRepository = { async record(entry) { audits.push(entry); } };
-
-  const created = await createFirstAdmin({
-    userRepository,
-    auditRepository,
-    name: 'First Admin',
-    email: 'admin@example.com',
-    password: 'correct horse battery staple'
-  });
+  const created = await createFirstAdmin({ userRepository, auditRepository, name: 'First Admin', email: 'admin@example.com', password: 'correct horse battery staple' });
   assert.equal(created.role, 'ADMIN');
   assert.equal(created.status, 'ACTIVE');
   assert.equal(audits[0].action, 'BOOTSTRAP_ADMIN');
   assert.doesNotMatch(JSON.stringify(audits), /password|cookie|session|temporary/i);
-  await assert.rejects(
-    () => createFirstAdmin({ userRepository, auditRepository, name: 'Second', email: 'second@example.com', password: 'another correct password' }),
-    /Já existe/
-  );
+  await assert.rejects(() => createFirstAdmin({ userRepository, auditRepository, name: 'Second', email: 'second@example.com', password: 'another correct password' }), /Já existe/);
   assert.equal(users.length, 1);
 });

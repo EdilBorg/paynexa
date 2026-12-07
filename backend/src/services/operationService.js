@@ -8,10 +8,6 @@ function fingerprint(operation) {
       ? Buffer.from(operation.operationalDataFingerprint).toString('hex')
       : fingerprintOperationalData(operation.operationalData)?.toString('hex') || null;
   const safe = {
-    reference: operation.reference,
-    amount: Number(operation.amount),
-    currency: operation.currency,
-    metadata: operation.metadata,
     operationalDataFingerprint
   };
   function stable(value) {

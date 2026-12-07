@@ -7,7 +7,7 @@ function repository(client = pool) {
     const clauses = [];
     if (user.role !== 'ADMIN') { values.push(user.id); clauses.push(`merchant_id = $${values.length}`); }
     if (filters.status) { values.push(filters.status); clauses.push(`status = $${values.length}`); }
-    if (filters.q) { values.push(`%${filters.q}%`); clauses.push(`(reference ILIKE $${values.length} OR id::text ILIKE $${values.length})`); }
+    if (filters.q) { values.push(`%${filters.q}%`); clauses.push(`id::text ILIKE $${values.length}`); }
     if (filters.from) { values.push(filters.from); clauses.push(`created_at >= $${values.length}`); }
     if (filters.to) { values.push(filters.to); clauses.push(`created_at <= $${values.length}`); }
     return { values, where: clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '' };
@@ -46,12 +46,12 @@ function repository(client = pool) {
       );
       return { rows: result.rows, total: countResult.rows[0]?.total || 0 };
     },
-    async create({ merchantId, reference, amount, currency, metadata, idempotencyKey = null, operationalData = null, operationalDataFingerprint = null }) {
+    async create({ merchantId, idempotencyKey = null, operationalData = null, operationalDataFingerprint = null }) {
       const result = await client.query(
-        `INSERT INTO transactions (merchant_id, reference, amount, currency, metadata, idempotency_key, operational_data_encrypted, operational_data_fingerprint, operational_data_deleted_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)
+        `INSERT INTO transactions (merchant_id, idempotency_key, operational_data_encrypted, operational_data_fingerprint, operational_data_deleted_at)
+         VALUES ($1, $2, $3, $4, NULL)
          RETURNING *`,
-        [merchantId, reference, amount, currency, metadata || {}, idempotencyKey, operationalData ? encryptOperationalData(operationalData) : null, operationalDataFingerprint]
+        [merchantId, idempotencyKey, operationalData ? encryptOperationalData(operationalData) : null, operationalDataFingerprint]
       );
       return result.rows[0];
     },
@@ -101,18 +101,17 @@ function repository(client = pool) {
           count(*) FILTER (WHERE status = 'PROCESSING')::int AS processing,
           count(*) FILTER (WHERE status = 'COMPLETED')::int AS completed,
           count(*) FILTER (WHERE status = 'FAILED')::int AS failed,
-          count(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled,
-          coalesce(sum(amount), 0)::numeric AS volume
+          count(*) FILTER (WHERE status = 'CANCELLED')::int AS cancelled
          FROM transactions${scope.where}`,
         scope.values
       );
       const trend = await client.query(
-        `SELECT to_char(created_at, 'YYYY-MM-DD') AS period, count(*)::int AS total, coalesce(sum(amount), 0)::numeric AS volume
+        `SELECT to_char(created_at, 'YYYY-MM-DD') AS period, count(*)::int AS total
          FROM transactions${scope.where} GROUP BY period ORDER BY period ASC`,
         scope.values
       );
       const summary = result.rows[0];
-      return { ...summary, volume: Number(summary.volume), successRate: summary.total ? Number(((summary.completed / summary.total) * 100).toFixed(2)) : 0, byPeriod: trend.rows.map((item) => ({ ...item, volume: Number(item.volume) })), period: { from: filters.from || null, to: filters.to || null } };
+      return { ...summary, successRate: summary.total ? Number(((summary.completed / summary.total) * 100).toFixed(2)) : 0, byPeriod: trend.rows, period: { from: filters.from || null, to: filters.to || null } };
     },
     async summarizeForUser(user) {
       const summary = await this.summaryForUser(user);

@@ -201,7 +201,7 @@ test('merchant só consulta os próprios dados e não altera o próprio role', a
   assert.equal(one.role, 'MERCHANT');
   const operationalMetadata = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loginOne.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'temporary-1' },
-    body: JSON.stringify({ reference: 'N-1', amount: 10, currency: 'MZN', metadata: { N: 'temporary' } })
+    body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654321' })
   });
   assert.equal(operationalMetadata.response.status, 201);
 });
@@ -216,23 +216,23 @@ test('mutations autenticadas exigem CSRF válido e aceitam o token da sessão', 
   assert.equal(typeof tokenResponse.body.csrfToken, 'string');
   const withoutToken = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loggedIn.cookie },
-    body: JSON.stringify({ reference: 'csrf-1', amount: 10, currency: 'MZN' })
+    body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654321' })
   });
   assert.equal(withoutToken.response.status, 403);
   const valid = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'csrf-2' },
-    body: JSON.stringify({ reference: 'csrf-2', amount: 10, currency: 'MZN' })
+    body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654321' })
   });
   assert.equal(valid.response.status, 201);
   assert.equal(context.audits.at(-1).action, 'TRANSACTION_RECEIVED');
   const replay = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'csrf-2' },
-    body: JSON.stringify({ reference: 'csrf-2', amount: 10, currency: 'MZN' })
+    body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654321' })
   });
   assert.equal(replay.response.status, 200);
   const conflict = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'csrf-2' },
-    body: JSON.stringify({ reference: 'csrf-2', amount: 11, currency: 'MZN' })
+    body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654320' })
   });
   assert.equal(conflict.response.status, 409);
 });
@@ -254,12 +254,12 @@ test('origem não autorizada é rejeitada e alterações de estado são auditada
   const tokenResponse = await csrf(context, loggedIn.cookie);
   const forbiddenOrigin = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, origin: 'https://attacker.example' },
-    body: JSON.stringify({ reference: 'csrf-origin', amount: 10, currency: 'MZN' })
+    body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654321' })
   });
   assert.equal(forbiddenOrigin.response.status, 403);
   const created = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken, 'idempotency-key': 'state-1' },
-    body: JSON.stringify({ reference: 'state-1', amount: 10, currency: 'MZN' })
+    body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654321' })
   });
   const changed = await request(context.baseUrl, `/api/transactions/${created.body.transaction.id}`, {
     method: 'PATCH', headers: { cookie: loggedIn.cookie, 'x-csrf-token': tokenResponse.body.csrfToken },
@@ -284,11 +284,11 @@ test('receção válida audita apenas dados seguros e começa em PENDING', async
   await register(context, 'Merchant One', 'intake-valid@example.com');
   const user = [...context.users.values()][0]; user.status = 'ACTIVE';
   const loggedIn = await login(context, user.email); const csrfToken = (await csrf(context, loggedIn.cookie)).body.csrfToken;
-  const result = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'intake-valid' }, body: JSON.stringify({ reference: 'SAFE-001', amount: 42.5, currency: 'MZN', metadata: { channel: 'api' } }) });
+  const result = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers: { cookie: loggedIn.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'intake-valid' }, body: JSON.stringify({ N: '123456789', S: '123456', O1: '000001', O2: '654321' }) });
   assert.equal(result.response.status, 201); assert.equal(result.body.transaction.status, 'PENDING');
   assert.equal('metadata' in result.body.transaction, false); assert.equal('merchant_id' in result.body.transaction, false);
   assert.equal(context.audits.at(-1).action, 'TRANSACTION_RECEIVED'); assert.equal(context.historyEvents.at(-1).eventType, 'RECEIVED');
-  assert.doesNotMatch(JSON.stringify(context.audits), /SAFE-001|42\.5|MZN|channel|password|token/i);
+  assert.doesNotMatch(JSON.stringify(context.audits), /123456789|password|token/i);
 });
 
 test('dados operacionais são isolados, consultáveis, persistentes até à eliminação e ausentes do dashboard', async (t) => {
@@ -296,7 +296,7 @@ test('dados operacionais são isolados, consultáveis, persistentes até à elim
   await register(context, 'Merchant One', 'operational-one@example.com'); await register(context, 'Merchant Two', 'operational-two@example.com');
   const [one, two] = [...context.users.values()]; one.status = 'ACTIVE'; two.status = 'ACTIVE';
   const oneLogin = await login(context, one.email); const oneCsrf = (await csrf(context, oneLogin.cookie)).body.csrfToken;
-  const body = { reference: 'OPS-001', amount: 25, currency: 'MZN', N: '012345678', S: '000001', O1: '123456', O2: '654321' };
+  const body = { N: '012345678', S: '000001', O1: '123456', O2: '654321' };
   const created = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers: { cookie: oneLogin.cookie, 'x-csrf-token': oneCsrf, 'idempotency-key': 'ops-001' }, body: JSON.stringify(body) });
   assert.equal(created.response.status, 201); assert.equal('N' in created.body.transaction, false);
   const operationId = created.body.transaction.id;
@@ -320,15 +320,15 @@ test('replay e conflito de idempotência são auditados sem duplicar receção',
   const context = await setup(); t.after(context.close);
   await register(context, 'Merchant One', 'intake-replay@example.com'); const user = [...context.users.values()][0]; user.status = 'ACTIVE';
   const loggedIn = await login(context, user.email); const csrfToken = (await csrf(context, loggedIn.cookie)).body.csrfToken;
-  const headers = { cookie: loggedIn.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'same-key' }; const body = { reference: 'REPLAY-001', amount: 10, currency: 'MZN' };
+  const headers = { cookie: loggedIn.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'same-key' }; const body = { N: '123456789', S: '123456', O1: '000001', O2: '654321' };
   assert.equal((await request(context.baseUrl, '/api/transactions', { method: 'POST', headers, body: JSON.stringify(body) })).response.status, 201);
   assert.equal((await request(context.baseUrl, '/api/transactions', { method: 'POST', headers, body: JSON.stringify(body) })).response.status, 200);
-  const conflict = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers, body: JSON.stringify({ ...body, amount: 11 }) });
+  const conflict = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers, body: JSON.stringify({ ...body, O2: '654320' }) });
   assert.equal(conflict.response.status, 409);
   assert.equal(context.audits.filter((entry) => entry.action === 'TRANSACTION_RECEIVED').length, 1);
   assert.equal(context.audits.some((entry) => entry.action === 'TRANSACTION_IDEMPOTENCY_REPLAY'), true);
   assert.equal(context.audits.some((entry) => entry.action === 'TRANSACTION_IDEMPOTENCY_CONFLICT'), true);
-  assert.doesNotMatch(JSON.stringify(context.audits), /REPLAY-001|same-key|11/);
+  assert.doesNotMatch(JSON.stringify(context.audits), /123456789|same-key|654320/);
 });
 
 test('receção rejeita chave, campos e metadata sensível sem persistir a operação', async (t) => {
@@ -379,7 +379,7 @@ test('dashboards aplicam permissões e isolamento por âmbito', async (t) => {
   const merchantDashboard = await request(context.baseUrl, '/api/dashboard/operations', { headers: { cookie: merchantLogin.cookie } });
   assert.equal(merchantDashboard.response.status, 200);
   assert.equal(merchantDashboard.body.summary.total, 1);
-  assert.equal(merchantDashboard.body.summary.volume, 10);
+  assert.equal('volume' in merchantDashboard.body.summary, false);
   assert.equal((await request(context.baseUrl, '/api/dashboard/admin', { headers: { cookie: merchantLogin.cookie } })).response.status, 403);
 });
 
@@ -387,13 +387,14 @@ test('histórico suporta pesquisa, filtros, paginação e detalhes sem dados tem
   const context = await setup(); t.after(context.close);
   await register(context, 'Merchant One', 'history-one@example.com'); await register(context, 'Merchant Two', 'history-two@example.com');
   const [one, two] = [...context.users.values()]; one.status = 'ACTIVE'; two.status = 'ACTIVE';
-  context.transactions[0].merchant_id = one.id; context.transactions[0].reference = 'VISIBLE-001'; context.transactions[0].created_at = '2026-12-01T10:00:00.000Z';
+  context.transactions[0].merchant_id = one.id; context.transactions[0].created_at = '2026-12-01T10:00:00.000Z';
   context.transactions[1].merchant_id = two.id; context.transactions[1].reference = 'PRIVATE-002';
   const loggedIn = await login(context, one.email);
-  const history = await request(context.baseUrl, '/api/transactions/history?q=VISIBLE&limit=1', { headers: { cookie: loggedIn.cookie } });
+  const history = await request(context.baseUrl, '/api/transactions/history?q=tx-1&limit=1', { headers: { cookie: loggedIn.cookie } });
   assert.equal(history.response.status, 200);
   assert.equal(history.body.total, 1);
-  assert.equal(history.body.transactions[0].reference, 'VISIBLE-001');
+  assert.equal(history.body.transactions[0].id, 'tx-1');
+  assert.equal('reference' in history.body.transactions[0], false);
   assert.equal('metadata' in history.body.transactions[0], false);
   const details = await request(context.baseUrl, '/api/transactions/tx-1', { headers: { cookie: loggedIn.cookie } });
   assert.equal(details.response.status, 200);

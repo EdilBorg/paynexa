@@ -4,36 +4,30 @@ const { validateOperationRequest, toOperationResponse, createHistoryEvent, creat
 const { FAILURE_CLASSES, TERMINAL_STATES, canRetry, classifyFailure } = require('../src/domain/transactionStates');
 const { createOperationService } = require('../src/services/operationService');
 const { createOperationQueries } = require('../src/queries/operationQueries');
+const { fingerprintOperationalData } = require('../src/security/operationalDataCrypto');
 
 function operation(overrides = {}) {
   return {
     id: 'op-1',
     merchant_id: 'merchant-1',
     idempotency_key: 'key-1',
-    reference: 'REF-1',
-    amount: 25,
-    currency: 'MZN',
     status: 'PENDING',
     result: null,
-    metadata: { channel: 'api' },
     created_at: '2026-12-07T00:00:00.000Z',
     updated_at: '2026-12-07T00:00:00.000Z',
     ...overrides
   };
 }
 
-test('contrato de operação normaliza entrada e saída sem payload temporário', () => {
+test('contrato de operação aceita apenas os dados operacionais definidos', () => {
   const input = validateOperationRequest({
     idempotencyKey: ' key-1 ',
-    reference: 'REF-1',
-    amount: 25,
-    currency: 'mzn',
-    metadata: { channel: 'api' }
+    N: '012345678', S: '000001', O1: '123456', O2: '654321'
   });
-  assert.deepEqual(input, { idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', metadata: { channel: 'api' }, operationalData: null });
-  assert.deepEqual(validateOperationRequest({ idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', metadata: { nested: { O1: true } } }).metadata, { nested: { O1: true } });
+  assert.deepEqual(input, { idempotencyKey: 'key-1', operationalData: { N: '012345678', S: '000001', O1: '123456', O2: '654321' } });
+  assert.throws(() => validateOperationRequest({ idempotencyKey: 'key-1', N: '012345678', S: '000001', O1: '123456', O2: '654321', amount: 25 }), /não permitido/);
   assert.deepEqual(toOperationResponse(operation()), {
-    id: 'op-1', idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', status: 'PENDING', result: null,
+    id: 'op-1', idempotencyKey: 'key-1', status: 'PENDING', result: null,
     createdAt: '2026-12-07T00:00:00.000Z', updatedAt: '2026-12-07T00:00:00.000Z'
   });
   assert.equal('metadata' in toOperationResponse(operation()), false);
@@ -69,7 +63,7 @@ function makeIdempotencyRepository() {
     async create(values) {
       creates += 1;
       await new Promise((resolve) => setTimeout(resolve, 10));
-      const created = operation({ id: `op-${creates}`, merchant_id: values.merchantId, idempotency_key: values.idempotencyKey, reference: values.reference, amount: values.amount, currency: values.currency, metadata: values.metadata });
+      const created = operation({ id: `op-${creates}`, merchant_id: values.merchantId, idempotency_key: values.idempotencyKey, operational_data_fingerprint: values.operationalDataFingerprint });
       stored.set(`${values.merchantId}:${values.idempotencyKey}`, created);
       return created;
     }
@@ -80,7 +74,7 @@ test('idempotência devolve a operação original e protege concorrência', asyn
   const transactionRepository = makeIdempotencyRepository();
   const auditRepository = { async record() {} };
   const service = createOperationService({ transactionRepository, auditRepository });
-  const payload = { reference: 'REF-1', amount: 25, currency: 'MZN', metadata: { channel: 'api' } };
+  const payload = { N: '012345678', S: '000001', O1: '123456', O2: '654321' };
   const [first, second] = await Promise.all([
     service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: payload }),
     service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: payload })
@@ -90,20 +84,20 @@ test('idempotência devolve a operação original e protege concorrência', asyn
   assert.equal([first.created, second.created].filter(Boolean).length, 1);
   const replay = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: payload });
   assert.equal(replay.created, false);
-  transactionRepository.stored.set('merchant-1:key-1', operation({ amount: '25.00' }));
+  transactionRepository.stored.set('merchant-1:key-1', operation({ operational_data_fingerprint: fingerprintOperationalData(payload) }));
   const numericReplay = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: payload });
   assert.equal(numericReplay.created, false);
-  await assert.rejects(() => service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: { ...payload, amount: 99 } }), /idempotência/);
+  await assert.rejects(() => service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: { ...payload, O2: '654320' } }), /idempotência/);
 });
 
 test('falhas de auditoria ou histórico não desfazem a operação já persistida', async () => {
   const stored = [];
   const transactionRepository = {
     async findByIdempotencyKey() { return null; },
-    async create(values) { const created = operation({ id: 'op-failure-safe', merchant_id: values.merchantId, idempotency_key: values.idempotencyKey, reference: values.reference, amount: values.amount, currency: values.currency }); stored.push(created); return created; }
+    async create(values) { const created = operation({ id: 'op-failure-safe', merchant_id: values.merchantId, idempotency_key: values.idempotencyKey, operational_data_fingerprint: values.operationalDataFingerprint }); stored.push(created); return created; }
   };
   const service = createOperationService({ transactionRepository, auditRepository: { async record() { throw new Error('audit unavailable'); } }, historyRepository: { async recordEvent() { throw new Error('history unavailable'); } } });
-  const result = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'safe-failure', operation: { reference: 'SAFE', amount: 5, currency: 'MZN' } });
+  const result = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'safe-failure', operation: { N: '012345678', S: '000001', O1: '123456', O2: '654321' } });
   assert.equal(result.created, true); assert.equal(result.operation.id, 'op-failure-safe'); assert.equal(stored.length, 1);
 });
 

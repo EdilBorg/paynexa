@@ -36,7 +36,7 @@ test('valida filtros, paginação e datas das consultas', () => {
 
 test('lista operações com isolamento, pesquisa, ordenação e paginação', async () => {
   const queries = makeQueries();
-  const result = await queries.searchOperations({ id: 'merchant-1', role: 'MERCHANT' }, { q: 'ORDER', limit: 1, offset: 0 });
+  const result = await queries.searchOperations({ id: 'merchant-1', role: 'MERCHANT' }, { q: 'tx', limit: 1, offset: 0 });
   assert.equal(result.total, 2);
   assert.equal(result.rows.length, 1);
   assert.equal(result.rows[0].id, 'tx-2');
@@ -53,7 +53,7 @@ test('calcula resumo e evolução apenas no âmbito autorizado', async () => {
   assert.equal(summary.completed, 1);
   assert.equal(summary.pending, 1);
   assert.equal(summary.failed, 0);
-  assert.equal(summary.volume, 30);
+  assert.equal('volume' in summary, false);
   assert.equal(summary.successRate, 50);
   assert.deepEqual(summary.byPeriod.map((item) => item.total), [1, 1]);
 });
