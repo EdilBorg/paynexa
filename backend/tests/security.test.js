@@ -4,10 +4,10 @@ const { validateTransaction } = require('../src/security/validation');
 const { canTransition, assertTransition } = require('../src/domain/transactionStates');
 const { createFirstAdmin } = require('../src/cli/bootstrapAdmin');
 
-test('dados operacionais numéricos permanecem válidos e campos fora do contrato são rejeitados', () => {
+test('dados operacionais com até 500 caracteres permanecem válidos e campos fora do contrato são rejeitados', () => {
   assert.deepEqual(validateTransaction({ N: '123456789', S: '123456', O1: '000001', O2: '654321' }).operationalData, { N: '123456789', S: '123456', O1: '000001', O2: '654321' });
   assert.throws(() => validateTransaction({ N: '123456789', S: '123456', O1: '000001', O2: '654321', amount: 10 }), /não permitido/);
-  assert.throws(() => validateTransaction({ N: '12345678', S: '123456', O1: '000001', O2: '654321' }), /9 dígitos/);
+  assert.throws(() => validateTransaction({ N: 'x'.repeat(501), S: '123456', O1: '000001', O2: '654321' }), /500 caracteres/);
   assert.throws(() => validateTransaction({ N: '123456789', S: '123456', O1: '000001' }), /quatro|N, S, O1 e O2/);
 });
 

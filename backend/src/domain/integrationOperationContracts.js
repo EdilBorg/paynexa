@@ -15,7 +15,7 @@ const TRANSITIONS = Object.freeze({
 });
 
 const STAGE_FIELDS = Object.freeze({ STAGE_1: ['N', 'S'], STAGE_2: ['O1'], STAGE_3: ['O2'] });
-const VALUE_PATTERN = /^\d{1,10}$/;
+const MAX_OPERATIONAL_VALUE_LENGTH = 500;
 
 function operationError(message, statusCode = 400) { return Object.assign(new Error(message), { statusCode }); }
 
@@ -24,7 +24,11 @@ function validateStagePayload(stage, body = {}) {
   if (!fields) throw operationError('Etapa de operação inválida.');
   const keys = Object.keys(body);
   if (keys.length !== fields.length || keys.some((key) => !fields.includes(key))) throw operationError(`Payload da ${stage} não permitido. Esperado: ${fields.join(', ')}.`);
-  for (const field of fields) if (typeof body[field] !== 'string' || !VALUE_PATTERN.test(body[field])) throw operationError(`${field} deve conter entre 1 e 10 dígitos numéricos.`);
+  for (const field of fields) {
+    if (typeof body[field] !== 'string' || body[field].length < 1 || body[field].length > MAX_OPERATIONAL_VALUE_LENGTH) {
+      throw operationError(`${field} deve conter entre 1 e ${MAX_OPERATIONAL_VALUE_LENGTH} caracteres.`);
+    }
+  }
   return Object.fromEntries(fields.map((field) => [field, body[field]]));
 }
 
@@ -32,4 +36,4 @@ function assertStageTransition(from, to) {
   if (!TRANSITIONS[from]?.has(to)) throw operationError(`Transição de estado ${from} para ${to} não permitida.`);
 }
 
-module.exports = { STAGE_STATES, STAGE_FIELDS, validateStagePayload, assertStageTransition, operationError };
+module.exports = { STAGE_STATES, STAGE_FIELDS, MAX_OPERATIONAL_VALUE_LENGTH, validateStagePayload, assertStageTransition, operationError };

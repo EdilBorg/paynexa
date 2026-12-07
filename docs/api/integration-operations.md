@@ -14,7 +14,7 @@ Content-Type: application/json
 
 As contas PENDING ou SUSPENDED não podem gerar nem utilizar credenciais. Nunca envie um identificador de conta no corpo: a conta é determinada pela API key.
 
-## Fluxo em três etapas
+## Fluxo em quatro entregas
 
 ### 1. N + S
 
@@ -23,10 +23,12 @@ POST /api/integrations/operations
 ```
 
 ```json
-{"N":"0000000001","S":"01"}
+{"N":"mensagem N","S":"mensagem S"}
 ```
 
-O contrato aceita apenas `N` e `S`. Cada campo é uma string de 1 a 10 dígitos. A resposta não contém os valores:
+`N` e `S` são campos independentes no cliente, mas são enviados juntos e chegam ao Android na mesma tarefa. Cada campo aceita de 1 a 500 caracteres.
+
+O contrato aceita apenas `N` e `S`. Cada campo é uma string não vazia de no máximo 500 caracteres. A resposta não contém os valores:
 
 ```json
 {"success":true,"operation_id":"uuid","status":"WAITING_STAGE_2","message":"Etapa 1 recebida."}
@@ -39,7 +41,7 @@ POST /api/integrations/operations/{operation_id}/stage-2
 ```
 
 ```json
-{"O1":"0000023456"}
+{"O1":"mensagem O1"}
 ```
 
 A operação tem de estar em `WAITING_STAGE_2`. O resultado passa a `WAITING_STAGE_3`.
@@ -51,10 +53,12 @@ POST /api/integrations/operations/{operation_id}/stage-3
 ```
 
 ```json
-{"O2":"0000000042"}
+{"O2":"mensagem O2"}
 ```
 
-A operação tem de estar em `WAITING_STAGE_3` e passa a `COMPLETED`.
+A operação tem de estar em `WAITING_STAGE_3` e passa a `COMPLETED`. O servidor cria então uma tarefa separada com o número e-Mola guardado na conta proprietária da API Key; o cliente não envia nem escolhe esse número.
+
+O Android consulta `GET /api/device/tasks/next` e confirma cada tarefa com `POST /:taskId/received`, seguido de `completed` ou `failed`. Os estados de receção dependem da confirmação efetiva do dispositivo; criar a operação não equivale a receção.
 
 ## Consulta e eliminação
 

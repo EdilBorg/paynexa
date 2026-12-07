@@ -54,6 +54,14 @@ test('falha definitiva não reabre a tarefa', async () => {
   await assert.rejects(() => queue.receive({ ...claimed }), /lease|terminal|estado|disponível|concluir/i);
 });
 
+test('enqueue determinístico recupera a mesma tarefa sem duplicar após replay', async () => {
+  const queue = createInMemoryDeviceTaskQueue();
+  const input = { ...taskInput(), taskId: 'operation-1:OPERATION_STAGE_N_S' };
+  const first = await queue.enqueue(input); const replay = await queue.enqueue(input);
+  assert.equal(replay.taskId, first.taskId);
+  assert.equal([...queue._tasks.values()].length, 1);
+});
+
 function makeRepositories() {
   const users = new Map(); const devices = new Map(); const audits = []; const transactions = [{ id: 'operation-1', merchant_id: 'user-1', reference: 'SYNTHETIC-001', amount: 1, currency: 'MZN', status: 'PENDING' }];
   let sequence = 1;

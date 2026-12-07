@@ -1,5 +1,4 @@
 const pool = require('../db/pool');
-const { encryptOperationalData } = require('../security/operationalDataCrypto');
 
 function repository(client = pool) {
   function scopeFor(user, filters = {}) {
@@ -48,10 +47,10 @@ function repository(client = pool) {
     },
     async create({ merchantId, idempotencyKey = null, operationalData = null, operationalDataFingerprint = null }) {
       const result = await client.query(
-        `INSERT INTO transactions (merchant_id, idempotency_key, operational_data_encrypted, operational_data_fingerprint, operational_data_deleted_at)
-         VALUES ($1, $2, $3, $4, NULL)
+        `INSERT INTO transactions (merchant_id, idempotency_key, operational_data, operational_data_fingerprint, operational_data_deleted_at)
+         VALUES ($1, $2, $3::jsonb, $4, NULL)
          RETURNING *`,
-        [merchantId, idempotencyKey, operationalData ? encryptOperationalData(operationalData) : null, operationalDataFingerprint]
+        [merchantId, idempotencyKey, operationalData ? JSON.stringify(operationalData) : null, operationalDataFingerprint]
       );
       return result.rows[0];
     },
@@ -81,14 +80,14 @@ function repository(client = pool) {
     },
     async findOperationalDataForOwner(id, user) {
       const result = await client.query(
-        'SELECT id, operational_data_encrypted, operational_data_deleted_at FROM transactions WHERE id = $1 AND merchant_id = $2',
+        'SELECT id, operational_data, operational_data_encrypted, operational_data_deleted_at FROM transactions WHERE id = $1 AND merchant_id = $2',
         [id, user.id]
       );
       return result.rows[0] || null;
     },
     async deleteOperationalDataForOwner(id, user) {
       const result = await client.query(
-        'UPDATE transactions SET operational_data_encrypted = NULL, operational_data_fingerprint = NULL, operational_data_deleted_at = now() WHERE id = $1 AND merchant_id = $2 AND operational_data_encrypted IS NOT NULL RETURNING id, operational_data_deleted_at',
+        'UPDATE transactions SET operational_data = NULL, operational_data_encrypted = NULL, operational_data_fingerprint = NULL, operational_data_deleted_at = now() WHERE id = $1 AND merchant_id = $2 AND (operational_data IS NOT NULL OR operational_data_encrypted IS NOT NULL) RETURNING id, operational_data_deleted_at',
         [id, user.id]
       );
       return result.rows[0] || null;

@@ -26,7 +26,9 @@ function createInMemoryDeviceTaskQueue(options = {}) {
   return {
     async enqueue(input) {
       const values = validateTaskInput(input); const now = clock();
-      const task = { id: crypto.randomUUID(), ...values, maxAttempts: values.maxAttempts || defaultMaxAttempts, status: TASK_STATES.AVAILABLE, attemptNumber: 0, availableAt: now, leaseId: null, leaseExpiresAt: null, result: null };
+      const existing = values.taskId ? tasks.get(values.taskId) : null;
+      if (existing) return toTaskResponse(existing);
+      const task = { id: values.taskId || crypto.randomUUID(), ...values, maxAttempts: values.maxAttempts || defaultMaxAttempts, status: TASK_STATES.AVAILABLE, attemptNumber: 0, availableAt: now, leaseId: null, leaseExpiresAt: null, result: null };
       tasks.set(task.id, task); return toTaskResponse(task);
     },
     async claimNext({ ownerId, deviceId }) {

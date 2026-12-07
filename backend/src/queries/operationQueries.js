@@ -113,7 +113,8 @@ function createOperationQueries({ transactionRepository, historyRepository }) {
       if (user.role !== 'ADMIN' && typeof transactionRepository.findOperationalDataForOwner === 'function') {
         const stored = await transactionRepository.findOperationalDataForOwner(operationId, user);
         operationalDataDeletedAt = stored?.operational_data_deleted_at ?? null;
-        if (stored?.operational_data_encrypted) operationalData = decryptOperationalData(stored.operational_data_encrypted);
+        if (stored?.operational_data) operationalData = stored.operational_data;
+        else if (stored?.operational_data_encrypted) operationalData = decryptOperationalData(stored.operational_data_encrypted);
       }
       return { transaction: { ...safeOperation(operation), operationalData, operationalDataDeletedAt }, history: (await historyRepository.listForOperation(operationId)).map(safeHistoryEvent), attempts: (await historyRepository.listAttempts(operationId)).map(safeAttempt) };
     },
@@ -121,7 +122,7 @@ function createOperationQueries({ transactionRepository, historyRepository }) {
       const operation = await getOwned(user, operationId);
       if (!operation || user.role === 'ADMIN') throw Object.assign(new Error('Operação não encontrada.'), { statusCode: 404 });
       const stored = typeof transactionRepository.findOperationalDataForOwner === 'function' ? await transactionRepository.findOperationalDataForOwner(operationId, user) : null;
-      return { operationId, operationalData: stored?.operational_data_encrypted ? decryptOperationalData(stored.operational_data_encrypted) : null, deletedAt: stored?.operational_data_deleted_at ?? null };
+      return { operationId, operationalData: stored?.operational_data || (stored?.operational_data_encrypted ? decryptOperationalData(stored.operational_data_encrypted) : null), deletedAt: stored?.operational_data_deleted_at ?? null };
     },
     async deleteOperationalData(user, operationId) {
       const operation = await getOwned(user, operationId);

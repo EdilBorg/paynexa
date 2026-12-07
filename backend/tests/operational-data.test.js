@@ -1,4 +1,5 @@
 const test = require('node:test');
+const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { validateOperationRequest } = require('../src/domain/operationContracts');
 const { encryptOperationalData, decryptOperationalData, fingerprintOperationalData } = require('../src/security/operationalDataCrypto');
@@ -13,9 +14,9 @@ test('aceita N, S, O1 e O2 como strings e preserva zeros à esquerda', () => {
   assert.deepEqual(operation.operationalData, validData);
 });
 
-test('rejeita dados operacionais incompletos, com comprimento inválido ou não numéricos', () => {
-  for (const [field, value] of [['N', '12345678'], ['N', '1234567890'], ['S', '12345'], ['S', '1234567'], ['O1', '12345'], ['O1', '1234567'], ['O2', '12345a'], ['O2', '1234567']]) assert.throws(() => validateOperationRequest({ idempotencyKey: 'op-1', ...validData, [field]: value }), /9 dígitos|6 dígitos|numéricos/i);
-  assert.throws(() => validateOperationRequest({ idempotencyKey: 'op-1', ...validData, N: 123456789 }), /9 dígitos|numéricos/i);
+test('rejeita dados operacionais incompletos, não string e acima de 500 caracteres', () => {
+  for (const [field, value] of [['N', ''], ['S', 'x'.repeat(501)], ['O1', 'x'.repeat(501)], ['O2', 'x'.repeat(501)]]) assert.throws(() => validateOperationRequest({ idempotencyKey: 'op-1', ...validData, [field]: value }), /500 caracteres/i);
+  assert.throws(() => validateOperationRequest({ idempotencyKey: 'op-1', ...validData, N: 123456789 }), /500 caracteres/i);
   assert.throws(() => validateOperationRequest({ idempotencyKey: 'op-1', ...validData, N: '123456789', S: undefined }), /quatro|N, S, O1 e O2/i);
   assert.throws(
     () => validateOperationRequest({ idempotencyKey: 'op-2', N: validData.N }),
@@ -52,12 +53,12 @@ test('detalhes desencriptam apenas para o proprietário e a eliminação mantém
   assert.equal(after.transaction.operationalData, null); assert.ok(after.transaction.operationalDataDeletedAt); assert.equal(after.history.length, 1);
 });
 
-test('repository envia apenas ciphertext e fingerprint para PostgreSQL', async () => {
-  process.env.OPERATIONS_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+test('repository envia dados operacionais legíveis e fingerprint para PostgreSQL', async () => {
   let call;
   const repository = transactionRepositoryFactory({ async query(sql, values) { call = { sql, values }; return { rows: [{ id: 'op-1' }] }; } });
-  await repository.create({ merchantId: 'owner-1', idempotencyKey: 'op-1', operationalData: validData, operationalDataFingerprint: fingerprintOperationalData(validData) });
-  assert.match(call.sql, /operational_data_encrypted/); assert.ok(Buffer.isBuffer(call.values[2])); assert.ok(Buffer.isBuffer(call.values[3])); assert.equal(call.values[2].toString('utf8').includes(validData.N), false);
+  const fingerprint = crypto.createHash('sha256').update(JSON.stringify(validData)).digest();
+  await repository.create({ merchantId: 'owner-1', idempotencyKey: 'op-1', operationalData: validData, operationalDataFingerprint: fingerprint });
+  assert.match(call.sql, /operational_data/); assert.equal(call.values[2], JSON.stringify(validData)); assert.equal(call.values[3], fingerprint); assert.equal(call.values.length, 4);
 });
 
 test('encripta os dados operacionais com autenticidade e preserva o conteúdo', () => {

@@ -33,15 +33,15 @@ function createApp(overrides = {}) {
     deviceRepository: overrides.deviceRepository || deviceRepositoryFactory(),
     apiRateLimitOptions: overrides.apiRateLimitOptions
   };
-  dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
-  const { createIntegrationOperationService } = require('./services/integrationOperationService');
-  dependencies.integrationOperationService = overrides.integrationOperationService || createIntegrationOperationService(dependencies);
-  dependencies.operationQueries = overrides.operationQueries || createOperationQueries(dependencies);
   dependencies.deviceTaskQueue = overrides.deviceTaskQueue || (process.env.NODE_ENV === 'production'
     ? (redisConfig.redisUrl ? createRedisDeviceTaskQueue() : null)
     : createInMemoryDeviceTaskQueue());
   dependencies.deviceService = overrides.deviceService || createDeviceService(dependencies);
   dependencies.deviceTaskService = overrides.deviceTaskService || createDeviceTaskService(dependencies);
+  dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
+  const { createIntegrationOperationService } = require('./services/integrationOperationService');
+  dependencies.integrationOperationService = overrides.integrationOperationService || createIntegrationOperationService(dependencies);
+  dependencies.operationQueries = overrides.operationQueries || createOperationQueries(dependencies);
   const app = express();
 
   app.use(express.json({ limit: '10kb' }));

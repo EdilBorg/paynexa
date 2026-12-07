@@ -21,7 +21,7 @@ X-CSRF-Token: <token-da-sessao>
 }
 ```
 
-`Idempotency-Key` tem entre 1 e 128 caracteres e aceita letras, números, `.`, `_`, `:` e `-`. A mesma chave pertence ao escopo do utilizador proprietário. O corpo contém obrigatoriamente `N`, `S`, `O1` e `O2` como strings numéricas estruturadas (9, 6, 6 e 6 dígitos), cifradas com `OPERATIONS_ENCRYPTION_KEY`. Não são aceites `reference`, `amount`, `currency`, metadata ou campos adicionais.
+`Idempotency-Key` tem entre 1 e 128 caracteres e aceita letras, números, `.`, `_`, `:` e `-`. A mesma chave pertence ao escopo do utilizador proprietário. A API de integração recebe N/S juntos, O1 sozinho e O2 sozinho; cada valor é uma string não vazia com no máximo 500 caracteres. Novas mensagens são armazenadas em JSONB legível; as colunas cifradas antigas permanecem para compatibilidade histórica. Não são aceites campos adicionais.
 
 ## Resposta
 

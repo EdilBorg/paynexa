@@ -26,7 +26,7 @@ function validateTaskInput(input = {}) {
   if (!input.instruction || typeof input.instruction !== 'object' || Array.isArray(input.instruction)) throw taskError('Instrução inválida.');
   const maxAttempts = input.maxAttempts === undefined ? 3 : Number(input.maxAttempts);
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) throw taskError('Limite de tentativas inválido.');
-  return { ownerId: input.ownerId, deviceId: input.deviceId, operationId: input.operationId, taskType: input.taskType, instruction: validateSafeObject(input.instruction), maxAttempts };
+  return { taskId: input.taskId || null, ownerId: input.ownerId, deviceId: input.deviceId, operationId: input.operationId, taskType: input.taskType, instruction: validateSafeObject(input.instruction), maxAttempts };
 }
 
 function validateTaskResult(result = {}) {

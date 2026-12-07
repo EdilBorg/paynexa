@@ -23,7 +23,7 @@ Os repositories continuam injetáveis nos testes, que usam memória. A integraç
 - Verificação de `Origin`/`Referer` para mutações da API.
 - Roles `ADMIN` e `MERCHANT`, com estados `PENDING`, `ACTIVE` e `SUSPENDED`.
 - Isolamento de operações por `merchant_id` (identificador interno histórico).
-- Metadata limitada; os dados operacionais `N`, `S`, `O1` e `O2` seguem validação estrutural própria e são armazenados separadamente, cifrados com chave externa.
+- Metadata limitada; os dados operacionais `N`, `S`, `O1` e `O2` seguem validação própria (até 500 caracteres por campo) e novas gravações são armazenadas em JSONB legível. Colunas cifradas antigas permanecem para compatibilidade histórica.
 - Transições de operações centralizadas e aplicadas no backend.
 - Auditoria de registo, bootstrap administrativo, criação e alterações de operações.
 - Contratos de operações, idempotência por `Idempotency-Key` e consultas isoladas para operações, histórico, tentativas e resumos.
@@ -83,7 +83,7 @@ cp .env.example .env
 npm start
 ```
 
-Variáveis importantes: `NODE_ENV`, `PORT`, `AUTH_SECRET`, `OPERATIONS_ENCRYPTION_KEY`, `APP_ORIGIN`, `DATABASE_URL`, `REDIS_URL`, `REDIS_PREFIX`, `REDIS_TLS`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TASK_TTL_SECONDS`, `REDIS_TASK_LEASE_MS`, `REDIS_RETRY_BASE_MS`, `REDIS_TASK_RECOVERY_INTERVAL_MS`, `REDIS_LOCK_LEASE_MS`, `REDIS_LOCK_RENEW_MS` e `REDIS_CLEANUP_BATCH_SIZE`. `OPERATIONS_ENCRYPTION_KEY` deve ser uma chave hexadecimal aleatória de 32 bytes (64 caracteres) e deve permanecer fora da base de dados e do Git. O `.env` é ignorado pelo Git; use `.env.example` apenas como referência.
+Variáveis importantes: `NODE_ENV`, `PORT`, `AUTH_SECRET`, `APP_ORIGIN`, `DATABASE_URL`, `REDIS_URL`, `REDIS_PREFIX`, `REDIS_TLS`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TASK_TTL_SECONDS`, `REDIS_TASK_LEASE_MS`, `REDIS_RETRY_BASE_MS`, `REDIS_TASK_RECOVERY_INTERVAL_MS`, `REDIS_LOCK_LEASE_MS`, `REDIS_LOCK_RENEW_MS` e `REDIS_CLEANUP_BATCH_SIZE`. `OPERATIONS_ENCRYPTION_KEY` só é necessária para ler registos operacionais históricos cifrados; novas mensagens não dependem dela. O `.env` é ignorado pelo Git; use `.env.example` apenas como referência.
 
 ## Testes
 

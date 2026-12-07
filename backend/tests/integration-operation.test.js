@@ -2,15 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validateStagePayload, STAGE_STATES, assertStageTransition } = require('../src/domain/integrationOperationContracts');
 
-test('valida N, S, O1 e O2 como strings de 1 a 10 dígitos preservando zeros', () => {
+test('valida N, S, O1 e O2 como strings de 1 a 500 caracteres preservando zeros', () => {
   assert.deepEqual(validateStagePayload('STAGE_1', { N: '0000000001', S: '01' }), { N: '0000000001', S: '01' });
   assert.deepEqual(validateStagePayload('STAGE_2', { O1: '0000000010' }), { O1: '0000000010' });
   assert.deepEqual(validateStagePayload('STAGE_3', { O2: '0000000011' }), { O2: '0000000011' });
 });
 
 test('rejeita campos adicionais e valores fora do contrato', () => {
-  for (const payload of [{ N: '' }, { N: '12345678901', S: '1' }, { N: '1', S: 'x' }, { N: '1', S: '1', reference: 'x' }]) {
-    assert.throws(() => validateStagePayload('STAGE_1', payload), /inválid|permitido|dígitos/i);
+  for (const payload of [{ N: '' }, { N: 'x'.repeat(501), S: '1' }, { N: '1', S: '' }, { N: '1', S: '1', reference: 'x' }]) {
+    assert.throws(() => validateStagePayload('STAGE_1', payload), /inválid|permitido|dígitos|caracteres/i);
   }
   assert.throws(() => validateStagePayload('STAGE_2', { N: '1' }), /O1/i);
 });

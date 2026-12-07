@@ -4,7 +4,7 @@ const { validateOperationRequest, toOperationResponse, createHistoryEvent, creat
 const { FAILURE_CLASSES, TERMINAL_STATES, canRetry, classifyFailure } = require('../src/domain/transactionStates');
 const { createOperationService } = require('../src/services/operationService');
 const { createOperationQueries } = require('../src/queries/operationQueries');
-const { fingerprintOperationalData } = require('../src/security/operationalDataCrypto');
+const crypto = require('node:crypto');
 
 function operation(overrides = {}) {
   return {
@@ -84,7 +84,7 @@ test('idempotência devolve a operação original e protege concorrência', asyn
   assert.equal([first.created, second.created].filter(Boolean).length, 1);
   const replay = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: payload });
   assert.equal(replay.created, false);
-  transactionRepository.stored.set('merchant-1:key-1', operation({ operational_data_fingerprint: fingerprintOperationalData(payload) }));
+  transactionRepository.stored.set('merchant-1:key-1', operation({ operational_data_fingerprint: crypto.createHash('sha256').update(JSON.stringify(payload)).digest() }));
   const numericReplay = await service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: payload });
   assert.equal(numericReplay.created, false);
   await assert.rejects(() => service.receive({ merchantId: 'merchant-1', idempotencyKey: 'key-1', operation: { ...payload, O2: '654320' } }), /idempotência/);

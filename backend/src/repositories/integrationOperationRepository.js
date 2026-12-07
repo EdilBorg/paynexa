@@ -19,14 +19,14 @@ function repository(database = pool) {
   }
 
   return {
-    async createStage1({ ownerId, apiKeyId, deviceId, idempotencyKey, encryptedData, dataFingerprint, requestFingerprint }) {
+    async createStage1({ ownerId, apiKeyId, deviceId, idempotencyKey, data, requestFingerprint }) {
       try { return await withTransaction(async (client) => {
         const existing = await findRequest(client, ownerId, 'STAGE_1', idempotencyKey);
         if (existing) return { existing };
         const operation = (await client.query(
-          `INSERT INTO integration_operations (owner_id, api_key_id, device_id, status, operational_data_encrypted, operational_data_fingerprint)
-           VALUES ($1, $2, $3, 'WAITING_STAGE_2', $4, $5) RETURNING *`,
-          [ownerId, apiKeyId, deviceId, encryptedData, dataFingerprint]
+          `INSERT INTO integration_operations (owner_id, api_key_id, device_id, status, operational_data)
+           VALUES ($1, $2, $3, 'WAITING_STAGE_2', $4::jsonb) RETURNING *`,
+          [ownerId, apiKeyId, deviceId, JSON.stringify(data)]
         )).rows[0];
         await client.query(
           `INSERT INTO integration_operation_requests (operation_id, owner_id, stage, idempotency_key, payload_fingerprint) VALUES ($1, $2, 'STAGE_1', $3, $4)`,
@@ -43,7 +43,7 @@ function repository(database = pool) {
         return { created: operation };
       }); } catch (error) { if (error.code !== '23505') throw error; const existing = await findRequest(database, ownerId, 'STAGE_1', idempotencyKey); if (existing) return { existing }; throw error; }
     },
-    async advanceStage({ ownerId, operationId, stage, expectedStatus, nextStatus, idempotencyKey, encryptedData, dataFingerprint, requestFingerprint }) {
+    async advanceStage({ ownerId, operationId, stage, expectedStatus, nextStatus, idempotencyKey, data, phoneNumber = null, requestFingerprint }) {
       try { return await withTransaction(async (client) => {
         const existingRequest = await findRequest(client, ownerId, stage, idempotencyKey);
         if (existingRequest) return { existing: existingRequest };
@@ -52,9 +52,9 @@ function repository(database = pool) {
         if (!current) throw Object.assign(new Error('Operação não encontrada.'), { statusCode: 404 });
         if (current.status !== expectedStatus) throw Object.assign(new Error(`A operação está no estado ${current.status}.`), { statusCode: 409 });
         const operation = (await client.query(
-          `UPDATE integration_operations SET status = $1, operational_data_encrypted = $2, operational_data_fingerprint = $3, completed_at = CASE WHEN $1 = 'COMPLETED' THEN now() ELSE completed_at END
+          `UPDATE integration_operations SET status = $1, operational_data = $2::jsonb, delivery_phone = COALESCE($3, delivery_phone), completed_at = CASE WHEN $1 = 'COMPLETED' THEN now() ELSE completed_at END
            WHERE id = $4 AND owner_id = $5 AND status = $6 RETURNING *`,
-          [nextStatus, encryptedData, dataFingerprint, operationId, ownerId, expectedStatus]
+          [nextStatus, JSON.stringify(data), phoneNumber, operationId, ownerId, expectedStatus]
         )).rows[0];
         if (!operation) throw Object.assign(new Error('A operação mudou de estado. Tente novamente.'), { statusCode: 409 });
         await client.query(
@@ -85,7 +85,7 @@ function repository(database = pool) {
       if (filters.status) { values.push(filters.status); clauses.push(`status = $${values.length}`); }
       if (filters.from) { values.push(filters.from); clauses.push(`created_at >= $${values.length}`); }
       if (filters.to) { values.push(filters.to); clauses.push(`created_at <= $${values.length}`); }
-      const result = await database.query(`SELECT id, owner_id, device_id, status, delivery_status, created_at, completed_at FROM integration_operations${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY created_at DESC`, values);
+      const result = await database.query(`SELECT id, owner_id, device_id, status, delivery_stage, delivery_status, created_at, completed_at FROM integration_operations${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY created_at DESC`, values);
       return result.rows;
     },
     async summaryForScope(ownerId) {
@@ -104,9 +104,28 @@ function repository(database = pool) {
     },
     async deleteDataForOwner(operationId, ownerId) {
       const result = await database.query(
-        `UPDATE integration_operations SET operational_data_encrypted = NULL, operational_data_fingerprint = NULL, operational_data_deleted_at = now()
-         WHERE id = $1 AND owner_id = $2 AND operational_data_encrypted IS NOT NULL RETURNING id, operational_data_deleted_at`,
+        `UPDATE integration_operations SET operational_data = NULL, operational_data_encrypted = NULL, operational_data_fingerprint = NULL, operational_data_deleted_at = now()
+         WHERE id = $1 AND owner_id = $2 AND (operational_data IS NOT NULL OR operational_data_encrypted IS NOT NULL) RETURNING id, operational_data_deleted_at`,
         [operationId, ownerId]
+      );
+      return result.rows[0] || null;
+    },
+    async markDelivery(operationId, ownerId, { stage, status }) {
+      const result = await database.query(
+        `UPDATE integration_operations SET delivery_stage = $1, delivery_status = $2
+         WHERE id = $3 AND owner_id = $4
+           AND (
+             CASE delivery_stage
+               WHEN 'OPERATION_STAGE_N_S' THEN 1 WHEN 'OPERATION_STAGE_O1' THEN 2
+               WHEN 'OPERATION_STAGE_O2' THEN 3 WHEN 'OPERATION_ACCOUNT_PHONE' THEN 4 ELSE 0 END <
+             CASE $1
+               WHEN 'OPERATION_STAGE_N_S' THEN 1 WHEN 'OPERATION_STAGE_O1' THEN 2
+               WHEN 'OPERATION_STAGE_O2' THEN 3 WHEN 'OPERATION_ACCOUNT_PHONE' THEN 4 ELSE 0 END
+             OR (delivery_stage = $1 AND
+               CASE delivery_status WHEN 'ASSOCIATED' THEN 0 WHEN 'QUEUED' THEN 1 WHEN 'RETRYING' THEN 2 WHEN 'RECEIVED' THEN 3 WHEN 'COMPLETED' THEN 4 WHEN 'FAILED' THEN 5 ELSE 0 END <
+               CASE $2 WHEN 'ASSOCIATED' THEN 0 WHEN 'QUEUED' THEN 1 WHEN 'RETRYING' THEN 2 WHEN 'RECEIVED' THEN 3 WHEN 'COMPLETED' THEN 4 WHEN 'FAILED' THEN 5 ELSE 0 END)
+           ) RETURNING id, delivery_stage, delivery_status`,
+        [stage, status, operationId, ownerId]
       );
       return result.rows[0] || null;
     }

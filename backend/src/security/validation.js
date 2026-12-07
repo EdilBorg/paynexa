@@ -57,9 +57,8 @@ function validateTransaction(body = {}) {
   const operationalKeys = ['N', 'S', 'O1', 'O2'];
   const suppliedOperationalKeys = operationalKeys.filter((key) => body[key] !== undefined);
   if (suppliedOperationalKeys.length !== operationalKeys.length) throw new Error('Os dados operacionais devem incluir N, S, O1 e O2.');
-  const patterns = { N: /^\d{9}$/, S: /^\d{6}$/, O1: /^\d{6}$/, O2: /^\d{6}$/ };
   for (const key of operationalKeys) {
-    if (typeof body[key] !== 'string' || !patterns[key].test(body[key])) throw new Error(`${key} deve conter exatamente ${key === 'N' ? 9 : 6} dígitos numéricos.`);
+    if (typeof body[key] !== 'string' || body[key].length < 1 || body[key].length > 500) throw new Error(`${key} deve conter entre 1 e 500 caracteres.`);
   }
   return { operationalData: Object.fromEntries(operationalKeys.map((key) => [key, body[key]])) };
 }
