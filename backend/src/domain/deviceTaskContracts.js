@@ -1,4 +1,4 @@
-const SENSITIVE_KEYS = new Set(['n', 's', 'o1', 'o2', 'password', 'passcode', 'secret', 'token', 'access_token', 'api_key', 'client_secret', 'credential', 'credentials', 'pin', 'otp', 'cvv', 'cvc', 'approval_code', 'authorization_code', 'private_key']);
+const SENSITIVE_KEYS = new Set(['password', 'passcode', 'secret', 'token', 'access_token', 'api_key', 'client_secret', 'credential', 'credentials', 'pin', 'otp', 'cvv', 'cvc', 'approval_code', 'authorization_code', 'private_key']);
 const TASK_TYPE = /^[A-Z][A-Z0-9_.-]{0,63}$/;
 const TASK_STATES = Object.freeze({ AVAILABLE: 'AVAILABLE', CLAIMED: 'CLAIMED', RECEIVED: 'RECEIVED', COMPLETED: 'COMPLETED', FAILED: 'FAILED' });
 const FAILURE_CLASSES = Object.freeze({ TRANSIENT: 'TRANSIENT', DEFINITIVE: 'DEFINITIVE' });

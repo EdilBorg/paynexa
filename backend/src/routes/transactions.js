@@ -9,6 +9,8 @@ module.exports = function transactionRoutes(dependencies) {
   const queryController = require('../controllers/operationQueryController')(dependencies);
   router.use(authenticate(dependencies.userRepository), requireActiveWithAudit(dependencies.auditRepository));
   router.get('/history', queryController.history);
+  router.get('/:id/operational-data', queryController.operationalData);
+  router.delete('/:id/operational-data', csrfProtectionWithAudit(dependencies.auditRepository), queryController.deleteOperationalData);
   router.get('/:id', queryController.details);
   router.get('/', controller.list);
   router.post('/', csrfProtectionWithAudit(dependencies.auditRepository), controller.create);

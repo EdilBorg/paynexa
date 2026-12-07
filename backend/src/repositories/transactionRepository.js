@@ -1,4 +1,5 @@
 const pool = require('../db/pool');
+const { encryptOperationalData } = require('../security/operationalDataCrypto');
 
 function repository(client = pool) {
   function scopeFor(user, filters = {}) {
@@ -45,12 +46,12 @@ function repository(client = pool) {
       );
       return { rows: result.rows, total: countResult.rows[0]?.total || 0 };
     },
-    async create({ merchantId, reference, amount, currency, metadata, idempotencyKey = null }) {
+    async create({ merchantId, reference, amount, currency, metadata, idempotencyKey = null, operationalData = null, operationalDataFingerprint = null }) {
       const result = await client.query(
-        `INSERT INTO transactions (merchant_id, reference, amount, currency, metadata, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO transactions (merchant_id, reference, amount, currency, metadata, idempotency_key, operational_data_encrypted, operational_data_fingerprint, operational_data_deleted_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)
          RETURNING *`,
-        [merchantId, reference, amount, currency, metadata || {}, idempotencyKey]
+        [merchantId, reference, amount, currency, metadata || {}, idempotencyKey, operationalData ? encryptOperationalData(operationalData) : null, operationalDataFingerprint]
       );
       return result.rows[0];
     },
@@ -76,6 +77,20 @@ function repository(client = pool) {
       const ownerClause = user.role === 'ADMIN' ? '' : ' AND merchant_id = $2';
       if (user.role !== 'ADMIN') values.push(user.id);
       const result = await client.query(`SELECT * FROM transactions WHERE id = $1${ownerClause}`, values);
+      return result.rows[0] || null;
+    },
+    async findOperationalDataForOwner(id, user) {
+      const result = await client.query(
+        'SELECT id, operational_data_encrypted, operational_data_deleted_at FROM transactions WHERE id = $1 AND merchant_id = $2',
+        [id, user.id]
+      );
+      return result.rows[0] || null;
+    },
+    async deleteOperationalDataForOwner(id, user) {
+      const result = await client.query(
+        'UPDATE transactions SET operational_data_encrypted = NULL, operational_data_fingerprint = NULL, operational_data_deleted_at = now() WHERE id = $1 AND merchant_id = $2 AND operational_data_encrypted IS NOT NULL RETURNING id, operational_data_deleted_at',
+        [id, user.id]
+      );
       return result.rows[0] || null;
     },
     async summaryForUser(user, filters = {}) {

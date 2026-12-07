@@ -1,11 +1,18 @@
 const { validateOperationRequest, toOperationResponse } = require('../domain/operationContracts');
+const { fingerprintOperationalData } = require('../security/operationalDataCrypto');
 
 function fingerprint(operation) {
+  const operationalDataFingerprint = operation.operational_data_fingerprint
+    ? Buffer.from(operation.operational_data_fingerprint).toString('hex')
+    : operation.operationalDataFingerprint
+      ? Buffer.from(operation.operationalDataFingerprint).toString('hex')
+      : fingerprintOperationalData(operation.operationalData)?.toString('hex') || null;
   const safe = {
     reference: operation.reference,
     amount: Number(operation.amount),
     currency: operation.currency,
-    metadata: operation.metadata
+    metadata: operation.metadata,
+    operationalDataFingerprint
   };
   function stable(value) {
     if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
@@ -49,7 +56,7 @@ function createOperationService({ transactionRepository, auditRepository, histor
       }
       let created;
       try {
-        created = await transactionRepository.create({ merchantId, ...input });
+      created = await transactionRepository.create({ merchantId, ...input, operationalDataFingerprint: fingerprintOperationalData(input.operationalData) });
       } catch (error) {
         if (error.code !== '23505') throw error;
         const concurrent = await transactionRepository.findByIdempotencyKey(merchantId, input.idempotencyKey);

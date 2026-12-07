@@ -104,5 +104,5 @@ test('consulta SQL mantém o total correto quando o offset produz página vazia'
 test('interface apresenta tentativas apenas através de campos seguros', () => {
   const frontend = fs.readFileSync(path.resolve(__dirname, '../../frontend/public/js/app.js'), 'utf8');
   for (const field of ['attempt_number', 'outcome', 'failure_class', 'reason_code', 'started_at', 'completed_at']) assert.match(frontend, new RegExp(field));
-  assert.doesNotMatch(frontend, /['"](?:N|S|O1|O2)['"]/);
+  assert.match(frontend, /operational-data-panel/);
 });

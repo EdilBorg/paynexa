@@ -23,7 +23,7 @@ X-CSRF-Token: <token-da-sessao>
 }
 ```
 
-`Idempotency-Key` tem entre 1 e 128 caracteres e aceita letras, números, `.`, `_`, `:` e `-`. A mesma chave pertence ao escopo do utilizador proprietário.
+`Idempotency-Key` tem entre 1 e 128 caracteres e aceita letras, números, `.`, `_`, `:` e `-`. A mesma chave pertence ao escopo do utilizador proprietário. Quando presentes, `N`, `S`, `O1` e `O2` são strings numéricas estruturadas (9, 6, 6 e 6 dígitos), persistidas separadamente da metadata e cifradas com `OPERATIONS_ENCRYPTION_KEY`.
 
 ## Resposta
 
@@ -45,7 +45,7 @@ Uma criação nova devolve `201`; uma repetição equivalente devolve `200` com 
 }
 ```
 
-Reutilizar a chave com conteúdo diferente devolve `409`. O contrato de resposta não inclui `metadata`, payload temporário, password, cookie ou token.
+Reutilizar a chave com conteúdo diferente devolve `409`. O contrato de resposta de criação não inclui `metadata`, dados operacionais cifrados, password, cookie ou token.
 
 ## Estados
 
@@ -61,7 +61,7 @@ Falha `TRANSIENT` é resultado de uma tentativa e pode permitir novo processamen
 
 ## Histórico e tentativas
 
-Eventos seguros contêm apenas identificadores, tipo, estados, reason code e timestamps. Tentativas contêm número, resultado, classe de falha, reason code e tempos. Nenhum destes contratos aceita payload operacional ou `N`, `S`, `O1`, `O2`.
+Eventos seguros contêm apenas identificadores, tipo, estados, reason code e timestamps. Tentativas contêm número, resultado, classe de falha, reason code e tempos. Os dados `N`, `S`, `O1` e `O2` pertencem exclusivamente ao bloco operacional do detalhe da operação.
 
 ## Consultas
 
@@ -72,5 +72,7 @@ Eventos seguros contêm apenas identificadores, tipo, estados, reason code e tim
 - `listHistory(user, operationId)`
 - `listAttempts(user, operationId)`
 - `summarize(user, filters)`
+- `getOperationalData(user, operationId)`
+- `deleteOperationalData(user, operationId)`
 
 Todas verificam primeiro o proprietário da operação. Os resumos são calculados depois do escopo, nunca sobre dados globais para uma conta.

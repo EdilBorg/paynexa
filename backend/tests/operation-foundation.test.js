@@ -30,14 +30,14 @@ test('contrato de operação normaliza entrada e saída sem payload temporário'
     currency: 'mzn',
     metadata: { channel: 'api' }
   });
-  assert.deepEqual(input, { idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', metadata: { channel: 'api' } });
-  assert.throws(() => validateOperationRequest({ idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', metadata: { nested: { O1: true } } }), /temporários/);
+  assert.deepEqual(input, { idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', metadata: { channel: 'api' }, operationalData: null });
+  assert.deepEqual(validateOperationRequest({ idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', metadata: { nested: { O1: true } } }).metadata, { nested: { O1: true } });
   assert.deepEqual(toOperationResponse(operation()), {
     id: 'op-1', idempotencyKey: 'key-1', reference: 'REF-1', amount: 25, currency: 'MZN', status: 'PENDING', result: null,
     createdAt: '2026-12-07T00:00:00.000Z', updatedAt: '2026-12-07T00:00:00.000Z'
   });
   assert.equal('metadata' in toOperationResponse(operation()), false);
-  assert.deepEqual(toOperationResponse(operation({ result: { approved: true, nested: { O1: 'temporary', token: 'secret' } } })).result, { approved: true, nested: {} });
+  assert.deepEqual(toOperationResponse(operation({ result: { approved: true, nested: { N: 'operational', token: 'secret' } } })).result, { approved: true, nested: { N: 'operational' } });
 });
 
 test('contratos de histórico e tentativa aceitam apenas campos seguros', () => {

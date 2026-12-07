@@ -1,5 +1,4 @@
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const FORBIDDEN_OPERATION_KEYS = new Set(['n', 's', 'o1', 'o2']);
 const FORBIDDEN_SENSITIVE_KEYS = new Set(['password', 'passcode', 'secret', 'token', 'access_token', 'api_key', 'client_secret', 'credential', 'credentials', 'pin', 'otp', 'cvv', 'cvc', 'approval_code', 'authorization_code', 'private_key']);
 const MAX_METADATA_DEPTH = 5;
 const MAX_METADATA_KEYS = 50;
@@ -22,9 +21,6 @@ function validateMetadata(metadata) {
     }
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
-      if (FORBIDDEN_OPERATION_KEYS.has(key.toLowerCase())) {
-        throw new Error('Dados operacionais temporários não podem ser persistidos.');
-      }
       if (FORBIDDEN_SENSITIVE_KEYS.has(key.toLowerCase())) {
         throw new Error('Credenciais e dados sensíveis não podem ser enviados na operação.');
       }
@@ -56,9 +52,7 @@ function validateRegistration(body = {}) {
 }
 
 function validateTransaction(body = {}) {
-  const forbiddenTopLevel = Object.keys(body).find((key) => FORBIDDEN_OPERATION_KEYS.has(key.toLowerCase()));
-  if (forbiddenTopLevel) throw new Error('Dados operacionais temporários não podem ser persistidos.');
-  const allowedKeys = new Set(['reference', 'amount', 'currency', 'metadata']);
+  const allowedKeys = new Set(['reference', 'amount', 'currency', 'metadata', 'N', 'S', 'O1', 'O2']);
   if (Object.keys(body).some((key) => !allowedKeys.has(key))) throw new Error('Campo de operação não permitido.');
   const reference = typeof body.reference === 'string' ? body.reference.trim() : '';
   const amount = Number(body.amount);
@@ -71,7 +65,18 @@ function validateTransaction(body = {}) {
   if (!reference || reference.length > 120) throw new Error('Referência inválida.');
   if (!Number.isFinite(amount) || amount <= 0) throw new Error('Valor inválido.');
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Moeda inválida.');
-  return { reference, amount, currency, metadata };
+  const operationalKeys = ['N', 'S', 'O1', 'O2'];
+  const suppliedOperationalKeys = operationalKeys.filter((key) => body[key] !== undefined);
+  let operationalData = null;
+  if (suppliedOperationalKeys.length > 0) {
+    if (suppliedOperationalKeys.length !== operationalKeys.length) throw new Error('Os dados operacionais devem incluir N, S, O1 e O2.');
+    const patterns = { N: /^\d{9}$/, S: /^\d{6}$/, O1: /^\d{6}$/, O2: /^\d{6}$/ };
+    for (const key of operationalKeys) {
+      if (typeof body[key] !== 'string' || !patterns[key].test(body[key])) throw new Error(`${key} deve conter exatamente ${key === 'N' ? 9 : 6} dígitos numéricos.`);
+    }
+    operationalData = Object.fromEntries(operationalKeys.map((key) => [key, body[key]]));
+  }
+  return { reference, amount, currency, metadata, operationalData };
 }
 
 module.exports = { validateRegistration, validateTransaction, validateMetadata, validateEmolaNumber };

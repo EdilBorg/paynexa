@@ -1,5 +1,6 @@
 const { toOperationResponse } = require('../domain/operationContracts');
 const { TRANSITIONS } = require('../domain/transactionStates');
+const { decryptOperationalData } = require('../security/operationalDataCrypto');
 
 const STATUSES = new Set(Object.keys(TRANSITIONS));
 const DEFAULT_LIMIT = 20;
@@ -37,7 +38,7 @@ function rawValue(record, field) { return record[field] ?? record[field.replace(
 function safeResult(value, depth = 0) {
   if (depth > 5 || value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.slice(0, 50).map((item) => safeResult(item, depth + 1));
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !['n', 's', 'o1', 'o2'].includes(key.toLowerCase())).slice(0, 50).map(([key, item]) => [key, safeResult(item, depth + 1)]));
+  return Object.fromEntries(Object.entries(value).slice(0, 50).map(([key, item]) => [key, safeResult(item, depth + 1)]));
 }
 function safeOperation(record) { const response = toOperationResponse(record); return { ...response, result: safeResult(response.result) }; }
 function safeHistoryEvent(event) {
@@ -108,7 +109,28 @@ function createOperationQueries({ transactionRepository, historyRepository }) {
     async getOperationDetails(user, operationId) {
       const operation = await getOwned(user, operationId);
       if (!operation) throw Object.assign(new Error('Operação não encontrada.'), { statusCode: 404 });
-      return { transaction: safeOperation(operation), history: (await historyRepository.listForOperation(operationId)).map(safeHistoryEvent), attempts: (await historyRepository.listAttempts(operationId)).map(safeAttempt) };
+      let operationalData = null;
+      let operationalDataDeletedAt = null;
+      if (user.role !== 'ADMIN' && typeof transactionRepository.findOperationalDataForOwner === 'function') {
+        const stored = await transactionRepository.findOperationalDataForOwner(operationId, user);
+        operationalDataDeletedAt = stored?.operational_data_deleted_at ?? null;
+        if (stored?.operational_data_encrypted) operationalData = decryptOperationalData(stored.operational_data_encrypted);
+      }
+      return { transaction: { ...safeOperation(operation), operationalData, operationalDataDeletedAt }, history: (await historyRepository.listForOperation(operationId)).map(safeHistoryEvent), attempts: (await historyRepository.listAttempts(operationId)).map(safeAttempt) };
+    },
+    async getOperationalData(user, operationId) {
+      const operation = await getOwned(user, operationId);
+      if (!operation || user.role === 'ADMIN') throw Object.assign(new Error('Operação não encontrada.'), { statusCode: 404 });
+      const stored = typeof transactionRepository.findOperationalDataForOwner === 'function' ? await transactionRepository.findOperationalDataForOwner(operationId, user) : null;
+      return { operationId, operationalData: stored?.operational_data_encrypted ? decryptOperationalData(stored.operational_data_encrypted) : null, deletedAt: stored?.operational_data_deleted_at ?? null };
+    },
+    async deleteOperationalData(user, operationId) {
+      const operation = await getOwned(user, operationId);
+      if (!operation || user.role === 'ADMIN') throw Object.assign(new Error('Operação não encontrada.'), { statusCode: 404 });
+      const deleted = typeof transactionRepository.deleteOperationalDataForOwner === 'function'
+        ? await transactionRepository.deleteOperationalDataForOwner(operationId, user)
+        : null;
+      return { operationId, deleted: Boolean(deleted), operationalData: null, deletedAt: deleted?.operational_data_deleted_at ?? null };
     },
     async listHistory(user, operationId) {
       if (!await getOwned(user, operationId)) return [];

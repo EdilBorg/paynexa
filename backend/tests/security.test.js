@@ -4,18 +4,8 @@ const { validateTransaction } = require('../src/security/validation');
 const { canTransition, assertTransition } = require('../src/domain/transactionStates');
 const { createFirstAdmin } = require('../src/cli/bootstrapAdmin');
 
-test('metadata rejeita campos temporários em qualquer profundidade', () => {
-  for (const metadata of [
-    { nested: { N: 'temporary' } },
-    { list: [{ settings: { s: true } }] },
-    { deep: { deeper: { O1: 1 } } },
-    { O2: { value: 'temporary' } }
-  ]) {
-    assert.throws(
-      () => validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata }),
-      /temporários/
-    );
-  }
+test('metadata não classifica chaves operacionais como credenciais', () => {
+  assert.deepEqual(validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: { nested: { N: 'temporary' }, O1: 1 } }).metadata, { nested: { N: 'temporary' }, O1: 1 });
 });
 
 test('metadata rejeita profundidade, tamanho e chaves desconhecidas da operação', () => {
@@ -31,10 +21,7 @@ test('metadata rejeita profundidade, tamanho e chaves desconhecidas da operaçã
     () => validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`key-${index}`, index])) }),
     /chaves/
   );
-  assert.throws(
-    () => validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', N: 'temporary' }),
-    /temporários/
-  );
+  assert.deepEqual(validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', N: '123456789', S: '123456', O1: '000001', O2: '654321' }).operationalData, { N: '123456789', S: '123456', O1: '000001', O2: '654321' });
   assert.deepEqual(
     validateTransaction({ reference: 'R-1', amount: 10, currency: 'MZN', metadata: { note: 'safe', items: [1, true, null] } }).metadata,
     { note: 'safe', items: [1, true, null] }

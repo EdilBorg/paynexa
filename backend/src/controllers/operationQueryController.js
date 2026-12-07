@@ -10,6 +10,14 @@ function controller({ operationQueries }) {
       try { return response.json(await operationQueries.getOperationDetails(request.user, request.params.id)); }
       catch (error) { return next(error); }
     },
+    async operationalData(request, response, next) {
+      try { return response.json(await operationQueries.getOperationalData(request.user, request.params.id)); }
+      catch (error) { return next(error); }
+    },
+    async deleteOperationalData(request, response, next) {
+      try { return response.json(await operationQueries.deleteOperationalData(request.user, request.params.id)); }
+      catch (error) { return next(error); }
+    },
     async dashboard(request, response, next) {
       try { return response.json({ summary: await operationQueries.dashboard(request.user, request.query), scope: request.user.role === 'ADMIN' ? 'global' : 'account' }); }
       catch (error) { return next(error); }

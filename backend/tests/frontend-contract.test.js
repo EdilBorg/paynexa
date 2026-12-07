@@ -25,8 +25,10 @@ test('public product copy does not expose historical merchant terminology', () =
   assert.doesNotMatch(`${html}\n${app}\n${css}`, /comerciante|comerciantes/i);
 });
 
-test('frontend never references temporary operational fields', () => {
-  assert.doesNotMatch(`${html}\n${app}`, /['"](?:N|S|O1|O2)['"]/);
+test('frontend apresenta dados operacionais apenas no detalhe da operação', () => {
+  for (const marker of ['operational-data-panel', 'Eliminar dados operacionais', '/operational-data', "['N', data.N]"]) assert.match(app, new RegExp(marker.replaceAll('/', '\\/')));
+  const dashboardRenderer = app.match(/function renderSummary[\s\S]*?function renderRecent/)?.[0] || '';
+  assert.doesNotMatch(dashboardRenderer, /operationalData|\bN\b|\bS\b|\bO1\b|\bO2\b/);
 });
 
 test('frontend keeps API-provided device values out of HTML injection sinks', () => {

@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/app');
+const { encryptOperationalData } = require('../src/security/operationalDataCrypto');
+
+process.env.OPERATIONS_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 function makeRepositories() {
   const users = new Map();
@@ -39,8 +42,8 @@ function makeRepositories() {
       async listForUser(user) {
         return user.role === 'ADMIN' ? transactions : transactions.filter((item) => item.merchant_id === user.id);
       },
-      async create({ merchantId, ...values }) {
-        const transaction = { id: `tx-${transactions.length + 1}`, merchant_id: merchantId, status: 'PENDING', idempotency_key: values.idempotencyKey, ...values };
+      async create({ merchantId, operationalData = null, operationalDataFingerprint = null, ...values }) {
+        const transaction = { id: `tx-${transactions.length + 1}`, merchant_id: merchantId, status: 'PENDING', idempotency_key: values.idempotencyKey, operational_data_encrypted: operationalData ? encryptOperationalData(operationalData) : null, operational_data_fingerprint: operationalDataFingerprint, operational_data_deleted_at: null, ...values };
         transactions.push(transaction);
         return transaction;
       },
@@ -55,6 +58,15 @@ function makeRepositories() {
       },
       async findForUser(id, user) {
         return transactions.find((item) => item.id === id && (user.role === 'ADMIN' || item.merchant_id === user.id)) || null;
+      },
+      async findOperationalDataForOwner(id, user) {
+        return transactions.find((item) => item.id === id && item.merchant_id === user.id) || null;
+      },
+      async deleteOperationalDataForOwner(id, user) {
+        const transaction = transactions.find((item) => item.id === id && item.merchant_id === user.id && item.operational_data_encrypted);
+        if (!transaction) return null;
+        transaction.operational_data_encrypted = null; transaction.operational_data_fingerprint = null; transaction.operational_data_deleted_at = new Date().toISOString();
+        return { id, operational_data_deleted_at: transaction.operational_data_deleted_at };
       }
     },
     auditRepository: { async record(entry) { audits.push(entry); } },
@@ -187,11 +199,11 @@ test('merchant só consulta os próprios dados e não altera o próprio role', a
   });
   assert.equal(changeRole.response.status, 403);
   assert.equal(one.role, 'MERCHANT');
-  const forbiddenOperationalData = await request(context.baseUrl, '/api/transactions', {
+  const operationalMetadata = await request(context.baseUrl, '/api/transactions', {
     method: 'POST', headers: { cookie: loginOne.cookie, 'x-csrf-token': csrfToken, 'idempotency-key': 'temporary-1' },
     body: JSON.stringify({ reference: 'N-1', amount: 10, currency: 'MZN', metadata: { N: 'temporary' } })
   });
-  assert.equal(forbiddenOperationalData.response.status, 400);
+  assert.equal(operationalMetadata.response.status, 201);
 });
 
 test('mutations autenticadas exigem CSRF válido e aceitam o token da sessão', async (t) => {
@@ -277,6 +289,31 @@ test('receção válida audita apenas dados seguros e começa em PENDING', async
   assert.equal('metadata' in result.body.transaction, false); assert.equal('merchant_id' in result.body.transaction, false);
   assert.equal(context.audits.at(-1).action, 'TRANSACTION_RECEIVED'); assert.equal(context.historyEvents.at(-1).eventType, 'RECEIVED');
   assert.doesNotMatch(JSON.stringify(context.audits), /SAFE-001|42\.5|MZN|channel|password|token/i);
+});
+
+test('dados operacionais são isolados, consultáveis, persistentes até à eliminação e ausentes do dashboard', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await register(context, 'Merchant One', 'operational-one@example.com'); await register(context, 'Merchant Two', 'operational-two@example.com');
+  const [one, two] = [...context.users.values()]; one.status = 'ACTIVE'; two.status = 'ACTIVE';
+  const oneLogin = await login(context, one.email); const oneCsrf = (await csrf(context, oneLogin.cookie)).body.csrfToken;
+  const body = { reference: 'OPS-001', amount: 25, currency: 'MZN', N: '012345678', S: '000001', O1: '123456', O2: '654321' };
+  const created = await request(context.baseUrl, '/api/transactions', { method: 'POST', headers: { cookie: oneLogin.cookie, 'x-csrf-token': oneCsrf, 'idempotency-key': 'ops-001' }, body: JSON.stringify(body) });
+  assert.equal(created.response.status, 201); assert.equal('N' in created.body.transaction, false);
+  const operationId = created.body.transaction.id;
+  await request(context.baseUrl, `/api/transactions/${operationId}`, { method: 'PATCH', headers: { cookie: oneLogin.cookie, 'x-csrf-token': oneCsrf }, body: JSON.stringify({ status: 'PROCESSING' }) });
+  await request(context.baseUrl, `/api/transactions/${operationId}`, { method: 'PATCH', headers: { cookie: oneLogin.cookie, 'x-csrf-token': oneCsrf }, body: JSON.stringify({ status: 'COMPLETED' }) });
+  const ownDetails = await request(context.baseUrl, `/api/transactions/${operationId}`, { headers: { cookie: oneLogin.cookie } });
+  assert.deepEqual(ownDetails.body.transaction.operationalData, body && { N: body.N, S: body.S, O1: body.O1, O2: body.O2 });
+  assert.equal(ownDetails.body.transaction.status, 'COMPLETED');
+  const twoLogin = await login(context, two.email);
+  assert.equal((await request(context.baseUrl, `/api/transactions/${operationId}/operational-data`, { headers: { cookie: twoLogin.cookie } })).response.status, 404);
+  const dashboard = await request(context.baseUrl, '/api/dashboard/operations', { headers: { cookie: oneLogin.cookie } });
+  assert.equal(JSON.stringify(dashboard.body).includes('012345678'), false);
+  const deleted = await request(context.baseUrl, `/api/transactions/${operationId}/operational-data`, { method: 'DELETE', headers: { cookie: oneLogin.cookie, 'x-csrf-token': oneCsrf } });
+  assert.equal(deleted.response.status, 200); assert.equal(deleted.body.deleted, true);
+  const afterDelete = await request(context.baseUrl, `/api/transactions/${operationId}`, { headers: { cookie: oneLogin.cookie } });
+  assert.equal(afterDelete.body.transaction.operationalData, null); assert.ok(afterDelete.body.transaction.operationalDataDeletedAt);
+  assert.equal(afterDelete.body.transaction.status, 'COMPLETED');
 });
 
 test('replay e conflito de idempotência são auditados sem duplicar receção', async (t) => {

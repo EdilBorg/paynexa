@@ -6,7 +6,7 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 function sanitizeResult(value, depth = 0) {
   if (depth > 5 || value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.slice(0, 50).map((item) => sanitizeResult(item, depth + 1));
-  const forbidden = new Set(['n', 's', 'o1', 'o2', 'password', 'secret', 'token', 'credential', 'credentials', 'pin', 'otp', 'cvv', 'cvc']);
+  const forbidden = new Set(['password', 'secret', 'token', 'credential', 'credentials', 'pin', 'otp', 'cvv', 'cvc']);
   return Object.fromEntries(Object.entries(value).filter(([key]) => !forbidden.has(key.toLowerCase())).slice(0, 50).map(([key, item]) => [key, sanitizeResult(item, depth + 1)]));
 }
 
