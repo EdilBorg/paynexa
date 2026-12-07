@@ -32,6 +32,6 @@ Metadata aceita apenas JSON estruturado dentro dos limites definidos em `validat
 3. O bootstrap falha se já existir qualquer ADMIN e regista o primeiro ADMIN criado.
 4. Qualquer chave temporária, em qualquer profundidade, é rejeitada.
 5. Estados terminais não podem ser reabertos e transições fora do mapa são rejeitadas.
-6. Comerciantes continuam limitados às próprias operações.
+6. Contas operacionais continuam limitadas às próprias operações.
 7. A interface cobre registo, login, sessão, logout e PENDING/ACTIVE/SUSPENDED.
 8. `npm test` passa sem PostgreSQL.

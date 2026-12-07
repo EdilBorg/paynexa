@@ -73,4 +73,4 @@ Eventos seguros contêm apenas identificadores, tipo, estados, reason code e tim
 - `listAttempts(user, operationId)`
 - `summarize(user, filters)`
 
-Todas verificam primeiro o proprietário da operação. Os resumos são calculados depois do escopo, nunca sobre dados globais para um comerciante.
+Todas verificam primeiro o proprietário da operação. Os resumos são calculados depois do escopo, nunca sobre dados globais para uma conta.

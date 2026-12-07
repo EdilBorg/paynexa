@@ -1,6 +1,6 @@
 # Paynexa
 
-Fundação da plataforma de gestão e processamento de operações. A Fase 1 cobre identidade, autorização, isolamento de dados, validação, auditoria e os fluxos básicos de acesso do comerciante.
+Fundação da plataforma de gestão e processamento de operações. A Fase 1 cobre identidade, autorização, isolamento de dados, validação, auditoria e os fluxos básicos de acesso da conta.
 
 ## Arquitetura atual
 
@@ -17,12 +17,12 @@ Os repositories continuam injetáveis nos testes, que usam memória. A integraç
 
 ## Funcionalidades da Fase 1
 
-- Registo público sempre cria `MERCHANT` em estado `PENDING`.
+- Registo público sempre cria uma conta operacional em estado `PENDING` (`MERCHANT` é o identificador interno histórico).
 - Login, sessão HMAC em cookie `HttpOnly`, logout e consulta de sessão.
 - CSRF para mutações autenticadas através de `X-CSRF-Token`, associado à sessão.
 - Verificação de `Origin`/`Referer` para mutações da API.
 - Roles `ADMIN` e `MERCHANT`, com estados `PENDING`, `ACTIVE` e `SUSPENDED`.
-- Isolamento de operações por `merchant_id`.
+- Isolamento de operações por `merchant_id` (identificador interno histórico).
 - Metadata limitada e rejeição recursiva de `N`, `S`, `O1` e `O2`.
 - Transições de operações centralizadas e aplicadas no backend.
 - Auditoria de registo, bootstrap administrativo, criação e alterações de operações.
@@ -49,7 +49,7 @@ O comando falha quando já existe qualquer `ADMIN` e regista `BOOTSTRAP_ADMIN` n
 ## Rotas principais
 
 - `GET /health` — verificação técnica.
-- `POST /api/auth/register` — registo de comerciante.
+- `POST /api/auth/register` — registo de conta.
 - `POST /api/auth/login` — autenticação.
 - `POST /api/auth/logout` — logout protegido por CSRF.
 - `GET /api/auth/me` — sessão atual.
@@ -89,7 +89,7 @@ Variáveis importantes: `NODE_ENV`, `PORT`, `AUTH_SECRET`, `APP_ORIGIN`, `DATABA
 npm test
 ```
 
-Os testes usam `node:test`, HTTP local e repositories em memória. Cobrem autenticação, permissões, estados de conta, isolamento entre comerciantes, CSRF, origens não autorizadas, metadata recursiva, bootstrap administrativo, transições, auditoria e presença do frontend.
+Os testes usam `node:test`, HTTP local e repositories em memória. Cobrem autenticação, permissões, estados de conta, isolamento entre contas, CSRF, origens não autorizadas, metadata recursiva, bootstrap administrativo, transições, auditoria e presença do frontend.
 
 PostgreSQL, migrações e Redis real não são executados nem validados nesta fase. MacroDroid e deploy continuam fora do escopo.
 

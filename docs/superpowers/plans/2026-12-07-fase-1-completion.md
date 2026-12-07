@@ -11,7 +11,7 @@ Concluir a fundação da Fase 1 com CSRF, bootstrap administrativo, validação 
 - Não configurar, iniciar, testar ou migrar PostgreSQL.
 - Não instalar dependências.
 - Não implementar Redis, BullMQ, MacroDroid ou Fase 2.
-- Preservar repositories injetáveis e isolamento por comerciante.
+- Preservar repositories injetáveis e isolamento por conta.
 
 ## Tasks
 
