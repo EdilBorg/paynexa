@@ -1,0 +1,87 @@
+# API de integração de operações
+
+Esta API permite que uma aplicação externa envie os dados operacionais de uma operação em três chamadas. A operação fica associada à conta identificada pela API key e ao dispositivo ativo autorizado dessa conta.
+
+## Autenticação
+
+Gere uma API key em **Definições → Integração API**. O segredo completo só é apresentado uma vez. Envie-o em cada chamada:
+
+```http
+Authorization: Bearer pnx_live_EXEMPLO
+Idempotency-Key: pedido-001-etapa-1
+Content-Type: application/json
+```
+
+As contas PENDING ou SUSPENDED não podem gerar nem utilizar credenciais. Nunca envie um identificador de conta no corpo: a conta é determinada pela API key.
+
+## Fluxo em três etapas
+
+### 1. N + S
+
+```http
+POST /api/integrations/operations
+```
+
+```json
+{"N":"0000000001","S":"01"}
+```
+
+O contrato aceita apenas `N` e `S`. Cada campo é uma string de 1 a 10 dígitos. A resposta não contém os valores:
+
+```json
+{"success":true,"operation_id":"uuid","status":"WAITING_STAGE_2","message":"Etapa 1 recebida."}
+```
+
+### 2. O1
+
+```http
+POST /api/integrations/operations/{operation_id}/stage-2
+```
+
+```json
+{"O1":"0000023456"}
+```
+
+A operação tem de estar em `WAITING_STAGE_2`. O resultado passa a `WAITING_STAGE_3`.
+
+### 3. O2
+
+```http
+POST /api/integrations/operations/{operation_id}/stage-3
+```
+
+```json
+{"O2":"0000000042"}
+```
+
+A operação tem de estar em `WAITING_STAGE_3` e passa a `COMPLETED`.
+
+## Consulta e eliminação
+
+- `GET /api/integrations/operations` lista as operações da conta autenticada.
+- `GET /api/integrations/operations/{operation_id}/status` consulta o estado.
+- `GET /api/integrations/operations/{operation_id}/events` consulta eventos sem valores protegidos.
+- `DELETE /api/integrations/operations/{operation_id}/data` elimina definitivamente os dados operacionais, mantendo o histórico.
+
+Os endpoints de consulta e eliminação nunca atravessam o limite da conta proprietária.
+
+## Idempotência e erros
+
+Cada etapa exige `Idempotency-Key`. Repetir a mesma chave com os mesmos dados devolve o resultado anterior; reutilizá-la com dados diferentes devolve `409 Conflict`. Uma etapa fora de ordem também devolve `409`.
+
+- `400`: payload ou header inválido.
+- `401`: API key ausente ou inválida.
+- `403`: conta não ativa.
+- `404`: operação inexistente ou pertencente a outra conta.
+- `409`: conflito de idempotência, estado ou dispositivo ativo.
+- `429`: limite de requisições excedido.
+
+## Segurança
+
+Os valores são tratados como dados operacionais não relacionados com autenticação financeira. São encriptados com AES-256-GCM antes da persistência no PostgreSQL; a chave fica em `OPERATIONS_ENCRYPTION_KEY`, fora da base de dados. Não são escritos em logs nem devolvidos em respostas públicas. Em produção, sirva a API exclusivamente sobre HTTPS.
+
+As chamadas não fazem retransmissão automática de PINs, OTPs ou credenciais. A associação ao dispositivo usa o dispositivo ativo autorizado já existente na conta; esta fase não cria um novo protocolo de dispositivo.
+
+## Integração com Lovable
+
+Configure a URL base, a API key e um gerador seguro de `Idempotency-Key` no servidor da integração. Execute as chamadas sequencialmente, guarde apenas o `operation_id` e consulte o estado quando necessário. Não coloque a API key no JavaScript entregue ao navegador.

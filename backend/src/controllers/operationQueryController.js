@@ -1,4 +1,4 @@
-function controller({ operationQueries }) {
+function controller({ operationQueries, integrationOperationService }) {
   return {
     async history(request, response, next) {
       try {
@@ -20,6 +20,10 @@ function controller({ operationQueries }) {
     },
     async dashboard(request, response, next) {
       try { return response.json({ summary: await operationQueries.dashboard(request.user, request.query), scope: request.user.role === 'ADMIN' ? 'global' : 'account' }); }
+      catch (error) { return next(error); }
+    },
+    async integrationDashboard(request, response, next) {
+      try { return response.json({ ...(await integrationOperationService.dashboard(request.user, request.query)), scope: request.user.role === 'ADMIN' ? 'global' : 'account' }); }
       catch (error) { return next(error); }
     }
   };

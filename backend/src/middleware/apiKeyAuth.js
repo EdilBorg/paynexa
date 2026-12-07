@@ -1,9 +1,9 @@
 const { parseBearerToken, verifyApiKey } = require('../security/apiKey');
 
-function apiKeyAuth(userRepository) {
+function apiKeyAuth(userRepository, { required = false } = {}) {
   return async (request, response, next) => {
     const rawKey = parseBearerToken(request.get('authorization'));
-    if (!rawKey) return next('route');
+    if (!rawKey) return required ? response.status(401).json({ error: 'API key Bearer necessária.' }) : next('route');
     try {
       const prefix = rawKey.slice(0, 17);
       const candidates = await userRepository.findActiveApiKeyByPrefix(prefix);

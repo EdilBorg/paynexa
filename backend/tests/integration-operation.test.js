@@ -1,0 +1,25 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { validateStagePayload, STAGE_STATES, assertStageTransition } = require('../src/domain/integrationOperationContracts');
+
+test('valida N, S, O1 e O2 como strings de 1 a 10 dígitos preservando zeros', () => {
+  assert.deepEqual(validateStagePayload('STAGE_1', { N: '0000000001', S: '01' }), { N: '0000000001', S: '01' });
+  assert.deepEqual(validateStagePayload('STAGE_2', { O1: '0000000010' }), { O1: '0000000010' });
+  assert.deepEqual(validateStagePayload('STAGE_3', { O2: '0000000011' }), { O2: '0000000011' });
+});
+
+test('rejeita campos adicionais e valores fora do contrato', () => {
+  for (const payload of [{ N: '' }, { N: '12345678901', S: '1' }, { N: '1', S: 'x' }, { N: '1', S: '1', reference: 'x' }]) {
+    assert.throws(() => validateStagePayload('STAGE_1', payload), /inválid|permitido|dígitos/i);
+  }
+  assert.throws(() => validateStagePayload('STAGE_2', { N: '1' }), /O1/i);
+});
+
+test('máquina de estados aceita apenas a sequência definida', () => {
+  assert.deepEqual(STAGE_STATES, { WAITING_STAGE_1: 'WAITING_STAGE_1', WAITING_STAGE_2: 'WAITING_STAGE_2', WAITING_STAGE_3: 'WAITING_STAGE_3', COMPLETED: 'COMPLETED', FAILED: 'FAILED' });
+  assert.doesNotThrow(() => assertStageTransition('WAITING_STAGE_1', 'WAITING_STAGE_2'));
+  assert.doesNotThrow(() => assertStageTransition('WAITING_STAGE_2', 'WAITING_STAGE_3'));
+  assert.doesNotThrow(() => assertStageTransition('WAITING_STAGE_3', 'COMPLETED'));
+  assert.throws(() => assertStageTransition('WAITING_STAGE_1', 'COMPLETED'), /não permitida/i);
+  assert.throws(() => assertStageTransition('COMPLETED', 'WAITING_STAGE_2'), /não permitida/i);
+});

@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('node:path');
 const userRepositoryFactory = require('./repositories/userRepository');
 const transactionRepositoryFactory = require('./repositories/transactionRepository');
+const integrationOperationRepositoryFactory = require('./repositories/integrationOperationRepository');
 const auditRepositoryFactory = require('./repositories/auditRepository');
 const operationHistoryRepositoryFactory = require('./repositories/operationHistoryRepository');
 const deviceRepositoryFactory = require('./repositories/deviceRepository');
@@ -15,6 +16,7 @@ const { createOperationService: operationServiceFactory } = require('./services/
 const authRoutes = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const transactionRoutes = require('./routes/transactions');
+const integrationOperationRoutes = require('./routes/integrationOperations');
 const dashboardRoutes = require('./routes/dashboard');
 const deviceRoutes = require('./routes/devices');
 const deviceTaskRoutes = require('./routes/deviceTasks');
@@ -25,12 +27,15 @@ function createApp(overrides = {}) {
   const dependencies = {
     userRepository: overrides.userRepository || userRepositoryFactory(),
     transactionRepository: overrides.transactionRepository || transactionRepositoryFactory(),
+    integrationOperationRepository: overrides.integrationOperationRepository || integrationOperationRepositoryFactory(),
     auditRepository: overrides.auditRepository || auditRepositoryFactory(),
     historyRepository: overrides.historyRepository || operationHistoryRepositoryFactory(),
     deviceRepository: overrides.deviceRepository || deviceRepositoryFactory(),
     apiRateLimitOptions: overrides.apiRateLimitOptions
   };
   dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
+  const { createIntegrationOperationService } = require('./services/integrationOperationService');
+  dependencies.integrationOperationService = overrides.integrationOperationService || createIntegrationOperationService(dependencies);
   dependencies.operationQueries = overrides.operationQueries || createOperationQueries(dependencies);
   dependencies.deviceTaskQueue = overrides.deviceTaskQueue || (process.env.NODE_ENV === 'production'
     ? (redisConfig.redisUrl ? createRedisDeviceTaskQueue() : null)
@@ -57,6 +62,7 @@ function createApp(overrides = {}) {
   app.use('/api/devices', deviceRoutes(dependencies));
   app.use('/api/device/tasks', deviceTaskRoutes(dependencies));
   app.use('/api/transactions', transactionRoutes(dependencies));
+  app.use('/api/integrations/operations', integrationOperationRoutes(dependencies));
   app.use(errorHandler);
 
   return app;
