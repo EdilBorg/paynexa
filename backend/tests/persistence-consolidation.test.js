@@ -236,6 +236,66 @@ test('readiness e /health bloqueiam arranque ou estado saudável com PostgreSQL 
   assert.deepEqual(await res.json(), { status: 'degraded', database: 'unavailable' });
 });
 
+test('verifyProductionPersistence valida DATABASE_SSL_MODE em produção', async (t) => {
+  const mockPool = {
+    query: async (sql) => {
+      if (sql.includes('SELECT 1')) return { rows: [] };
+      if (sql.includes('FROM pg_tables')) {
+        return { rows: REQUIRED_TABLES.map(tablename => ({ tablename })) };
+      }
+      return { rows: [] };
+    }
+  };
+  const mockRedisHealth = async () => true;
+
+  await assert.rejects(
+    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: 'invalid', pool: mockPool, redisHealth: mockRedisHealth }),
+    /DATABASE_SSL_MODE inválida/
+  );
+  await assert.rejects(
+    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: undefined, pool: mockPool }),
+    /DATABASE_SSL_MODE é obrigatória/
+  );
+
+  // Valid modes should not throw
+  for (const mode of ['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full']) {
+    await verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: mode, pool: mockPool, redisHealth: mockRedisHealth });
+  }
+
+  // Non-production should not require DATABASE_SSL_MODE
+  await verifyProductionPersistence({ nodeEnv: 'development', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379' });
+  await verifyProductionPersistence({ nodeEnv: 'test', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379' });
+});
+
+test('config env valida DATABASE_SSL_MODE', async (t) => {
+  const originalEnv = process.env.DATABASE_SSL_MODE;
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalAuthSecret = process.env.AUTH_SECRET;
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_SECRET = 'development-only-change-me-development-only-change-me';
+
+    // Valid modes should not throw
+    for (const mode of ['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full']) {
+      process.env.DATABASE_SSL_MODE = mode;
+      // Need to clear module cache to re-evaluate
+      delete require.cache[require.resolve('../src/config/env')];
+      const { databaseSslMode } = require('../src/config/env');
+      assert.equal(databaseSslMode, mode);
+    }
+
+    // Invalid mode should throw
+    process.env.DATABASE_SSL_MODE = 'invalid';
+    delete require.cache[require.resolve('../src/config/env')];
+    assert.throws(() => require('../src/config/env'), /DATABASE_SSL_MODE inválido/);
+  } finally {
+    process.env.DATABASE_SSL_MODE = originalEnv;
+    process.env.NODE_ENV = originalNodeEnv;
+    process.env.AUTH_SECRET = originalAuthSecret;
+  }
+});
+
 test('integrationOperationRepository.createStage1 persiste operação, entrega N/S e outbox na transação e faz ROLLBACK em falha', async () => {
   const okPool = createMockPool((sql) => {
     if (sql.includes('FROM integration_operation_requests')) return { rows: [] };

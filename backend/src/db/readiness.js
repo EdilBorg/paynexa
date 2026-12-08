@@ -37,6 +37,7 @@ async function verifyProductionPersistence({
   nodeEnv = process.env.NODE_ENV,
   databaseUrl = process.env.DATABASE_URL,
   redisUrl = process.env.REDIS_URL,
+  databaseSslMode = process.env.DATABASE_SSL_MODE,
   pool,
   redisHealth
 } = {}) {
@@ -46,6 +47,13 @@ async function verifyProductionPersistence({
   }
   if (!redisUrl) {
     throw new Error('REDIS_URL é obrigatória em ambiente de produção.');
+  }
+  if (!databaseSslMode) {
+    throw new Error('DATABASE_SSL_MODE é obrigatória em ambiente de produção.');
+  }
+  const SSL_MODES = ['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'];
+  if (!SSL_MODES.includes(databaseSslMode)) {
+    throw new Error(`DATABASE_SSL_MODE inválida: ${databaseSslMode}. Valores permitidos: ${SSL_MODES.join(', ')}`);
   }
   await verifyDatabaseSchema(pool);
   if (typeof redisHealth !== 'function' || !(await redisHealth())) {
