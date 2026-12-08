@@ -360,13 +360,13 @@ A limpeza ocorre **automaticamente e transacionalmente** quando a operação ati
 - Encerra fila Redis e Pool PostgreSQL independentemente
 - Erros de um não impedem o encerramento do outro
 
-### 12.3 Exclusividade na Reclamação de Intenções de Cleanup
+### 12.3 Exclusividade na Reclamação de Intenções de Cleanup com Lease
 
 **Ficheiro:** `backend/src/workers/cleanupWorker.js` (função `reconcile`)
 
-**Problema:** Duas instâncias podiam selecionar e processar a mesma intenção simultaneamente.
+**Problema:** Duas instâncias podiam selecionar e processar a mesma intenção simultaneamente. Além disso, uma intenção `IN_PROGRESS` sem lease permanecia bloqueada indefinidamente se o worker falhasse durante o processamento.
 
-**Correção:** Reclamação atómica usando CTE com `FOR UPDATE SKIP LOCKED`:
+**Correção:** Reclamação atómica com lease usando CTE com `FOR UPDATE SKIP LOCKED`:
 
 ```sql
 WITH claimed AS (
@@ -379,16 +379,23 @@ WITH claimed AS (
   FOR UPDATE SKIP LOCKED
 )
 UPDATE integration_operation_cleanup
-SET status = 'IN_PROGRESS', attempts = attempts + 1
+SET status = 'IN_PROGRESS',
+    attempts = attempts + 1,
+    next_attempt_at = now() + ($1::int * interval '1 millisecond')
 WHERE id IN (SELECT id FROM claimed)
 RETURNING id, operation_id, owner_id, attempts, max_attempts
 ```
 
+**Parâmetro:** `CLAIM_LEASE_MS = 300000` (5 minutos)
+
 **Garantias:**
-1. Duas instâncias não podem reclamar a mesma intenção simultaneamente
+1. Duas instâncias não podem reclamar a mesma intenção simultaneamente (`FOR UPDATE SKIP LOCKED`)
 2. Apenas a instância que reclamou processa a intenção
 3. Atualização do estado e reclamação na mesma operação transacional
-4. Intenções `IN_PROGRESS` ativas não são reclamadas novamente (`SKIP LOCKED`)
+4. Lease de 5 minutos: `next_attempt_at` atualizado para `now() + 5min` ao reclamar
+5. Intenções `IN_PROGRESS` com lease válido (`next_attempt_at > now()`) não são reclamadas novamente
+6. Intenções abandonadas (lease expirado: `next_attempt_at <= now()`) são recuperadas automaticamente
+7. Apenas a instância que reclamou pode finalizar a intenção (COMPLETED/FAILED/PENDING com novo backoff)
 
 ### 12.4 Encerramento Seguro e Prevenção de Race Conditions
 
@@ -396,9 +403,34 @@ RETURNING id, operation_id, owner_id, attempts, max_attempts
 
 - Flag `shuttingDown` impede chamadas concorrentes de shutdown
 - Variável `worker` não sombreada (shadowed) — referência correta ao worker
-- Encerramento unificado: `worker.stop()` OU `closeResources()` se worker não iniciado
+- Encerramento unificado: `worker.stop()` delega para `closeResources()` centralizada
+- `closeResources()` encerra Redis e PostgreSQL independentemente; falha de um não impede o outro
+- Erros de encerramento preservados para diagnóstico
 - `process.exit(0)` apenas após encerramento completo
 - `process.once('SIGINT')` e `process.once('SIGTERM')` usam mesmo handler
+- Proteção contra sinal durante arranque: recursos criados são limpos antes de sair
+
+### 12.5 Restauração das Exportações Públicas
+
+**Ficheiro:** `backend/src/workers/cleanupWorker.js`
+
+**Problema:** O commit anterior (`bbd10f4`) removeu acidentalmente as exportações públicas do módulo, quebrando a importação por outros módulos e testes.
+
+**Correção:** Restauradas as exportações completas:
+
+```javascript
+module.exports = {
+  startCleanupWorker,
+  createResources,
+  verifyAndPrepare,
+  closeResources,
+};
+```
+
+**Garantias:**
+1. Todos os consumidores existentes continuam a funcionar sem alterações
+2. Funções utilitárias (`createResources`, `verifyAndPrepare`, `closeResources`) disponíveis para testes e integração
+3. Contrato público do módulo preservado
 
 ---
 
@@ -411,15 +443,18 @@ A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo 
 3. **Preservação durante retries legítimos** (estado RETRYING não dispara limpeza)
 4. **Segurança de dados** - nenhuma exposição em logs, auditoria ou respostas públicas
 5. **Compatibilidade total** com schema existente - zero migrações necessárias
-6. **Reclamação atómica de intenções de cleanup** — `FOR UPDATE SKIP LOCKED` impede processamento duplicado
+6. **Reclamação atómica de intenções de cleanup com lease** — `FOR UPDATE SKIP LOCKED` + lease de 5min impede processamento duplicado e permite recuperação de tarefas abandonadas
 7. **Ciclo de vida do worker robusto** — recursos partilhados, encerramento seguro, sem race conditions
 8. **Readiness check completo** — valida tabela `integration_operation_cleanup`
+9. **Exportações públicas restauradas** — contrato do módulo `cleanupWorker` preservado
+9. **Encerramento seguro** — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
 
 **Testes da versão atual: PENDENTES.** A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma.
 
 **Commits:**
 - `103dc14` — `fix: correct readiness check and cleanup worker lifecycle`
-- **Novo commit (esta atualização)** — `fix: harden cleanup worker lifecycle and atomic claims`
+- `bbd10f4` — `fix: harden cleanup worker lifecycle and atomic claims`
+- **Novo commit (esta atualização)** — `fix: enforce cleanup claims with lease and safe shutdown`
 
 **Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
 

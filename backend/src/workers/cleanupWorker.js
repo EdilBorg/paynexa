@@ -11,6 +11,7 @@ const { verifyDatabaseSchema, verifyProductionPersistence } = require('../db/rea
 const { calculateCleanupRetryDelayMs } = require('../services/operationFinalizer');
 
 const CLEANUP_INTERVAL_MS = 30000;
+const CLAIM_LEASE_MS = 5 * 60 * 1000; // 5 minutes lease for claimed cleanup intentions
 
 function startCleanupWorker({
   pool,
@@ -44,8 +45,9 @@ function startCleanupWorker({
     if (!running) return;
     const current = (async () => {
       try {
-        // Atomic claim: select and lock rows, then update to IN_PROGRESS in single transaction
+        // Atomic claim with lease: select, lock, and update to IN_PROGRESS with lease in single transaction
         // Using CTE with FOR UPDATE SKIP LOCKED to atomically claim rows
+        // Set lease expiration (next_attempt_at) to now + CLAIM_LEASE_MS
         const claimResult = await pool.query(
           `WITH claimed AS (
              SELECT id, operation_id, owner_id, attempts, max_attempts
@@ -57,9 +59,12 @@ function startCleanupWorker({
              FOR UPDATE SKIP LOCKED
            )
            UPDATE integration_operation_cleanup
-           SET status = 'IN_PROGRESS', attempts = attempts + 1
+           SET status = 'IN_PROGRESS',
+               attempts = attempts + 1,
+               next_attempt_at = now() + ($1::int * interval '1 millisecond')
            WHERE id IN (SELECT id FROM claimed)
-           RETURNING id, operation_id, owner_id, attempts, max_attempts`
+           RETURNING id, operation_id, owner_id, attempts, max_attempts`,
+          [CLAIM_LEASE_MS]
         );
 
         for (const cleanup of claimResult.rows) {
@@ -125,8 +130,7 @@ function startCleanupWorker({
       running = false;
       clearInterval(timer);
       await Promise.allSettled([...inFlight]);
-      await queue.close();
-      await pool.end();
+      await closeResources({ pool, queue });
     },
   };
 }
@@ -222,3 +226,10 @@ if (require.main === module) {
 
   start();
 }
+
+module.exports = {
+  startCleanupWorker,
+  createResources,
+  verifyAndPrepare,
+  closeResources,
+};
