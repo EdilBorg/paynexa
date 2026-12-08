@@ -44,28 +44,31 @@ function startCleanupWorker({
     if (!running) return;
     const current = (async () => {
       try {
-        const result = await pool.query(
-          `SELECT * FROM integration_operation_cleanup
-           WHERE status IN ('PENDING', 'IN_PROGRESS')
-             AND next_attempt_at <= now()
-           ORDER BY next_attempt_at ASC
-           LIMIT 50`
+        // Atomic claim: select and lock rows, then update to IN_PROGRESS in single transaction
+        // Using CTE with FOR UPDATE SKIP LOCKED to atomically claim rows
+        const claimResult = await pool.query(
+          `WITH claimed AS (
+             SELECT id, operation_id, owner_id, attempts, max_attempts
+             FROM integration_operation_cleanup
+             WHERE status IN ('PENDING', 'IN_PROGRESS')
+               AND next_attempt_at <= now()
+             ORDER BY next_attempt_at ASC
+             LIMIT 50
+             FOR UPDATE SKIP LOCKED
+           )
+           UPDATE integration_operation_cleanup
+           SET status = 'IN_PROGRESS', attempts = attempts + 1
+           WHERE id IN (SELECT id FROM claimed)
+           RETURNING id, operation_id, owner_id, attempts, max_attempts`
         );
 
-        for (const cleanup of result.rows) {
+        for (const cleanup of claimResult.rows) {
           if (!running) break;
           const cleanupId = cleanup.id;
           const operationId = cleanup.operation_id;
           const ownerId = cleanup.owner_id;
           const attempts = cleanup.attempts;
           const maxAttempts = cleanup.max_attempts;
-
-          await pool.query(
-            `UPDATE integration_operation_cleanup
-             SET status = 'IN_PROGRESS', attempts = attempts + 1
-             WHERE id = $1`,
-            [cleanupId]
-          );
 
           try {
             if (typeof deviceTaskService.cleanupOperationQueue === 'function') {
@@ -132,11 +135,17 @@ async function createResources() {
   if (!databaseUrl) throw new Error('DATABASE_URL é obrigatória.');
   const pool = new Pool({ connectionString: databaseUrl, max: 5 });
 
-  const queue = process.env.NODE_ENV === 'production' && process.env.REDIS_URL
-    ? createRedisDeviceTaskQueue()
-    : createInMemoryDeviceTaskQueue();
+  try {
+    const queue = process.env.NODE_ENV === 'production' && process.env.REDIS_URL
+      ? createRedisDeviceTaskQueue()
+      : createInMemoryDeviceTaskQueue();
 
-  return { pool, queue };
+    return { pool, queue };
+  } catch (error) {
+    // Clean up pool if queue creation fails
+    await pool.end().catch(() => { });
+    throw error;
+  }
 }
 
 async function verifyAndPrepare({ pool, queue }) {
@@ -158,8 +167,12 @@ async function verifyAndPrepare({ pool, queue }) {
 
 async function closeResources({ pool, queue }) {
   const errors = [];
-  try { await queue.close(); } catch (e) { errors.push(e); }
-  try { await pool.end(); } catch (e) { errors.push(e); }
+  if (queue) {
+    try { await queue.close(); } catch (e) { errors.push(e); }
+  }
+  if (pool) {
+    try { await pool.end(); } catch (e) { errors.push(e); }
+  }
   if (errors.length) throw errors[0];
 }
 
@@ -167,13 +180,20 @@ if (require.main === module) {
   let worker = null;
   let pool = null;
   let queue = null;
+  let shuttingDown = false;
 
   const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`Sinal ${signal} recebido. Encerrando cleanup worker...`);
-    if (worker) {
-      await worker.stop();
-    } else if (pool && queue) {
-      await closeResources({ pool, queue });
+    try {
+      if (worker) {
+        await worker.stop();
+      } else if (pool && queue) {
+        await closeResources({ pool, queue });
+      }
+    } catch (e) {
+      console.error('Erro durante encerramento:', e.message);
     }
     process.exit(0);
   };
@@ -202,11 +222,3 @@ if (require.main === module) {
 
   start();
 }
-
-async function closeResources({ pool, queue }) {
-  const errors = [];
-  try { await queue.close(); } catch (e) { }
-  try { await pool.end(); } catch (e) { }
-}
-
-module.exports = { startCleanupWorker, createResources, verifyAndPrepare, closeResources };

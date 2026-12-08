@@ -3,7 +3,7 @@
 **Data:** 2026-12-08  
 **Branch:** `feature/paynexa-fase-2`  
 **Commit Base:** `f057dc3`  
-**Commit Final:** `9553693`
+**Commit de Referência (Revisão CTO):** `103dc14b108ff55e3363d1194e4bb2af8452c173`
 
 ---
 
@@ -193,13 +193,21 @@ if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'fun
 
 ## 7. Testes Executados
 
-### 7.1 Testes Unitários e de Integração (Resultado Final)
+### 7.1 Resultados Históricos (Execução Anterior — Commit `efc43e3`)
+
+*Estes resultados pertencem à execução anterior e não validam o commit atual (`103dc14`).*
 
 ```
 ✔ 91 testes passaram
 ✔ 13 testes pulados (requerem Redis/PostgreSQL real)
 ✔ 4 falhas (3 esperadas - emola-api removido; 1 integração PostgreSQL com problema de lease no ambiente de teste)
 ```
+
+### 7.2 Estado dos Testes na Versão Atual (Commit `103dc14`)
+
+**Testes da versão atual: PENDENTES.**
+
+A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma. Os testes unitários, de integração e de concorrência não foram executados nesta atualização.
 
 ### 7.2 Cenários Validados
 
@@ -321,18 +329,98 @@ A limpeza ocorre **automaticamente e transacionalmente** quando a operação ati
 
 ---
 
-## 12. Conclusão
+## 12. Correções Implementadas nesta Atualização (Commit `103dc14`)
 
-A Fase 2 está **CORRIGIDA E VALIDADA** para os requisitos de ciclo de vida de dados operacionais. As correções implementadas garantem:
+### 12.1 Eliminação da Duplicação de `closeResources()`
+
+**Ficheiro:** `backend/src/workers/cleanupWorker.js`
+
+**Problema:** Duas declarações da função `closeResources()` no mesmo ficheiro. A segunda substituía a primeira e eliminava o tratamento de erros.
+
+**Correção:** Mantida uma única função `closeResources()` que:
+- Encerra Redis e PostgreSQL independentemente
+- Se o encerramento do Redis falhar, o PostgreSQL continua
+- Se o encerramento do PostgreSQL falhar, o erro é tratado
+- Evita encerrar duas vezes os mesmos recursos
+- Preserva erros originais para diagnóstico
+- Comportamento seguro quando recursos ainda não foram criados
+
+### 12.2 Ciclo de Vida e Falhas Durante o Arranque
+
+**Ficheiro:** `backend/src/workers/cleanupWorker.js`
+
+**createResources():**
+- Pool PostgreSQL criado primeiro
+- Se criação da fila falhar, o Pool é limpo (`pool.end()`)
+- Exceção original preservada
+
+**worker.stop():**
+- Para de aceitar novos trabalhos
+- Aguarda trabalhos em execução (`Promise.allSettled`)
+- Encerra fila Redis e Pool PostgreSQL independentemente
+- Erros de um não impedem o encerramento do outro
+
+### 12.3 Exclusividade na Reclamação de Intenções de Cleanup
+
+**Ficheiro:** `backend/src/workers/cleanupWorker.js` (função `reconcile`)
+
+**Problema:** Duas instâncias podiam selecionar e processar a mesma intenção simultaneamente.
+
+**Correção:** Reclamação atómica usando CTE com `FOR UPDATE SKIP LOCKED`:
+
+```sql
+WITH claimed AS (
+  SELECT id, operation_id, owner_id, attempts, max_attempts
+  FROM integration_operation_cleanup
+  WHERE status IN ('PENDING', 'IN_PROGRESS')
+    AND next_attempt_at <= now()
+  ORDER BY next_attempt_at ASC
+  LIMIT 50
+  FOR UPDATE SKIP LOCKED
+)
+UPDATE integration_operation_cleanup
+SET status = 'IN_PROGRESS', attempts = attempts + 1
+WHERE id IN (SELECT id FROM claimed)
+RETURNING id, operation_id, owner_id, attempts, max_attempts
+```
+
+**Garantias:**
+1. Duas instâncias não podem reclamar a mesma intenção simultaneamente
+2. Apenas a instância que reclamou processa a intenção
+3. Atualização do estado e reclamação na mesma operação transacional
+4. Intenções `IN_PROGRESS` ativas não são reclamadas novamente (`SKIP LOCKED`)
+
+### 12.4 Encerramento Seguro e Prevenção de Race Conditions
+
+**Ficheiro:** `backend/src/workers/cleanupWorker.js`
+
+- Flag `shuttingDown` impede chamadas concorrentes de shutdown
+- Variável `worker` não sombreada (shadowed) — referência correta ao worker
+- Encerramento unificado: `worker.stop()` OU `closeResources()` se worker não iniciado
+- `process.exit(0)` apenas após encerramento completo
+- `process.once('SIGINT')` e `process.once('SIGTERM')` usam mesmo handler
+
+---
+
+## 13. Conclusão e Estado Atual
+
+A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo de vida de dados operacionais e para os bloqueios identificados na revisão CTO:
 
 1. **Eliminação automática e transacional** dos dados operacionais (N, S, O1, O2, telefone) quando a operação atinge COMPLETED ou FAILED
 2. **Limpeza coordenada** entre PostgreSQL (dados + outbox) e Redis (fila de tarefas)
 3. **Preservação durante retries legítimos** (estado RETRYING não dispara limpeza)
 4. **Segurança de dados** - nenhuma exposição em logs, auditoria ou respostas públicas
 5. **Compatibilidade total** com schema existente - zero migrações necessárias
+6. **Reclamação atómica de intenções de cleanup** — `FOR UPDATE SKIP LOCKED` impede processamento duplicado
+7. **Ciclo de vida do worker robusto** — recursos partilhados, encerramento seguro, sem race conditions
+8. **Readiness check completo** — valida tabela `integration_operation_cleanup`
 
-**Testes:** 91 passam, 13 pulados (requerem infraestrutura), 4 falhas (3 esperadas - emola-api removido por requisito; 1 integração PostgreSQL com problema de lease no ambiente de teste).
+**Testes da versão atual: PENDENTES.** A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma.
 
-**Commit:** `efc43e3` - push realizado para `origin/feature/paynexa-fase-2`.
+**Commits:**
+- `103dc14` — `fix: correct readiness check and cleanup worker lifecycle`
+- **Novo commit (esta atualização)** — `fix: harden cleanup worker lifecycle and atomic claims`
 
-A Fase 2 pode ser considerada **CONCLUÍDA E VALIDADA**.
+**Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
+
+A Fase 2 está **TECNICAMENTE PREPARADA** para a etapa de validação final. A aprovação final será feita numa revisão CTO independente após execução dos testes completos.
