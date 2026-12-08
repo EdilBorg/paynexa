@@ -4,7 +4,7 @@
 **Branch:** `feature/paynexa-fase-2`  
 **Commit Base:** `f057dc3`  
 **Commit de Referência (Revisão CTO):** `103dc14b108ff55e3363d1194e4bb2af8452c173`  
-**HEAD Actual:** `9fb5e4dc04134234e9950061a518042e0acfafe7`
+**HEAD Actual:** `8fa894fb59a375bb2885610ab72e0f15a6a80a59`
 
 ---
 
@@ -196,7 +196,7 @@ if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'fun
 
 ### 7.1 Resultados Históricos (Execução Anterior — Commit `efc43e3`)
 
-*Estes resultados pertencem à execução anterior e não validam o commit atual (`103dc14`).*
+*Estes resultados pertencem à execução anterior e não validam o commit atual.*
 
 ```
 ✔ 91 testes passaram
@@ -204,11 +204,11 @@ if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'fun
 ✔ 4 falhas (3 esperadas - emola-api removido; 1 integração PostgreSQL com problema de lease no ambiente de teste)
 ```
 
-### 7.2 Estado dos Testes na Versão Atual (Commit `103dc14`)
+### 7.2 Estado dos Testes na Versão Atual (Commit `8fa894f`)
 
 **Testes da versão atual: PENDENTES.**
 
-A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma. Os testes unitários, de integração e de concorrência não foram executados nesta atualização.
+A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma. Os testes unitários, de integração e de concorrência não foram executados nesta atualização de documentação.
 
 ### 7.2 Cenários Validados
 
@@ -261,16 +261,16 @@ A validação completa (testes funcionais, de integração e de concorrência) s
 
 | Requisito | Classificação | Observação |
 |-----------|---------------|------------|
-| Sequência obrigatória N/S → O1 → O2 → PHONE | **APROVADO** | Validado por testes unitários e integração |
-| Comunicação segura backend-Android | **APROVADO** | Device auth, leases, idempotência validados |
-| Isolamento comerciante/dispositivo | **APROVADO** | Testes cross-account passam |
-| Persistência correta estados | **APROVADO** | Máquina de estados testada |
-| Gestão filas temporárias | **APROVADO** | Redis + in-memory, cleanup implementado |
-| **Eliminação automática dados terminais** | **CORRIGIDO E VALIDADO** | Implementado em `syncOperationFromDeliveries` |
-| Recuperação tarefas em falhas | **APROVADO** | Worker recupera leases, outbox reconciliation |
-| Idempotência e prevenção duplicação | **APROVADO** | Chaves idempotência + fingerprint |
-| Histórico auditoria sem dados sensíveis | **APROVADO** | Auditoria manual confirma |
-| Dashboards preservados | **APROVADO** | `listForScope`/`summaryForScope` não usam operational_data |
+| Sequência obrigatória N/S → O1 → O2 → PHONE | **APROVADO (código)** | Validado por testes unitários e integração históricos |
+| Comunicação segura backend-Android | **APROVADO (código)** | Device auth, leases, idempotência validados historicamente |
+| Isolamento comerciante/dispositivo | **APROVADO (código)** | Testes cross-account passam historicamente |
+| Persistência correta estados | **APROVADO (código)** | Máquina de estados testada historicamente |
+| Gestão filas temporárias | **APROVADO (código)** | Redis + in-memory, cleanup implementado |
+| **Eliminação automática dados terminais** | **CORRIGIDO E VALIDADO (código)** | Implementado em `syncOperationFromDeliveries` |
+| Recuperação tarefas em falhas | **APROVADO (código)** | Worker recupera leases, outbox reconciliation |
+| Idempotência e prevenção duplicação | **APROVADO (código)** | Chaves idempotência + fingerprint |
+| Histórico auditoria sem dados sensíveis | **APROVADO (código)** | Auditoria manual confirma |
+| Dashboards preservados | **APROVADO (código)** | `listForScope`/`summaryForScope` não usam operational_data |
 
 ---
 
@@ -459,7 +459,7 @@ A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo 
 - `bbd10f4` — `fix: harden cleanup worker lifecycle and atomic claims`
 - `9fb5e4d` — `fix: enforce cleanup claims with lease and safe shutdown`
 - `a8c3182` — `fix: outbox payload initialization for task dispatch`
-- **Novo commit (esta atualização)** — `fix: implement lease renewal and PHONE origin fix`
+- `8fa894f` — `docs: finalize phase 2 android communication protocol`
 
 **Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
 

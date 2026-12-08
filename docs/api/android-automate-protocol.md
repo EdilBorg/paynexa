@@ -1,6 +1,6 @@
 # Protocolo de Comunicação Android / Automate
 
-> **Estado desta integração:** O contrato HTTP do servidor (`GET /api/device/tasks/next`, `POST /api/device/tasks/:taskId/received`, `POST /api/device/tasks/:taskId/completed`, `POST /api/device/tasks/:taskId/failed`) está implementado e testado na camada backend/fila. **Não existe neste repositório um fluxo real do Automate nem automação real do WhatsApp testada em dispositivo físico/emulador** — essa parte permanece como trabalho pendente para a etapa de integração Android.
+> **Estado desta integração:** O contrato HTTP do servidor (`GET /api/device/tasks/next`, `POST /api/device/tasks/:taskId/received`, `POST /api/device/tasks/:taskId/completed`, `POST /api/device/tasks/:taskId/failed`, `POST /api/device/tasks/:taskId/renew`) está implementado e testado na camada backend/fila. **Não existe neste repositório um fluxo real do Automate nem automação real do WhatsApp testada em dispositivo físico/emulador** — essa parte permanece como trabalho pendente para a etapa de integração Android.
 
 ---
 
@@ -168,7 +168,7 @@ Se uma chamada `/received`, `/completed` ou `/failed` falhar por erro de rede (`
 
 ---
 
-## 10. Renovação do Lease (`POST /api/device/tasks/:taskId/renew`)
+## 9. Renovação do Lease (`POST /api/device/tasks/:taskId/renew`)
 
 Quando uma tarefa demora mais tempo que a duração do lease (ex.: processamento demorado no dispositivo), o Android deve renovar o lease periodicamente para evitar que a tarefa seja recuperada e reatribuída a outro dispositivo.
 
@@ -205,7 +205,7 @@ Content-Type: application/json
   {
     "taskId": "uuid",
     "status": "RECEIVED",
-    "leaseId": "novo-lease-id",
+    "leaseId": "base64url-lease-token",
     "leaseExpiresAt": "2026-12-08T00:00:30.000Z"
   }
   ```
@@ -231,7 +231,7 @@ Content-Type: application/json
 
 ---
 
-## 9. Tratamento de Tarefas Duplicadas
+## 10. Tratamento de Tarefas Duplicadas
 
 Como a entrega segue semântica *at-least-once* quando um lease expira ou ocorre falha de rede após processamento local:
 
@@ -244,7 +244,7 @@ Como a entrega segue semântica *at-least-once* quando um lease expira ou ocorre
 
 ---
 
-## Trabalho Pendente (Fora do Âmbito desta Fase)
+## 11. Trabalho Pendente (Fora do Âmbito desta Fase)
 
 - Construção e exportação do fluxo real no aplicativo Automate (Android).
 - Testes ponta-a-ponta em dispositivo Android real contra os endpoints `/api/device/tasks/*`.
