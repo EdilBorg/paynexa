@@ -13,26 +13,32 @@ const { calculateCleanupRetryDelayMs } = require('../services/operationFinalizer
 const CLEANUP_INTERVAL_MS = 30000;
 
 function startCleanupWorker({
-  pool = new Pool({ connectionString: databaseUrl, max: 5 }),
-  queue = process.env.NODE_ENV === 'production' && process.env.REDIS_URL
-    ? createRedisDeviceTaskQueue()
-    : createInMemoryDeviceTaskQueue(),
-  integrationOperationRepository = integrationOperationRepositoryFactory(pool),
-  deviceRepository = deviceRepositoryFactory(pool),
-  transactionRepository = transactionRepositoryFactory(pool),
-  auditRepository = auditRepositoryFactory(pool),
+  pool,
+  queue,
+  integrationOperationRepository = null,
+  deviceRepository = null,
+  transactionRepository = null,
+  auditRepository = null,
   intervalMs = CLEANUP_INTERVAL_MS,
 } = {}) {
-  let running = true;
-  const inFlight = new Set();
+  if (!pool) throw new Error('Pool PostgreSQL é obrigatório para o cleanup worker.');
+  if (!queue) throw new Error('Fila de tarefas é obrigatória para o cleanup worker.');
+
+  const iopRepo = integrationOperationRepository || integrationOperationRepositoryFactory(pool);
+  const devRepo = deviceRepository || deviceRepositoryFactory(pool);
+  const txRepo = transactionRepository || transactionRepositoryFactory(pool);
+  const auditRepo = auditRepositoryFactory(pool);
 
   const deviceTaskService = createDeviceTaskService({
     queue,
-    deviceRepository,
-    transactionRepository,
-    integrationOperationRepository,
-    auditRepository,
+    deviceRepository: devRepo,
+    transactionRepository: txRepo,
+    integrationOperationRepository: iopRepo,
+    auditRepository: auditRepo,
   });
+
+  let running = true;
+  const inFlight = new Set();
 
   const reconcile = async () => {
     if (!running) return;
@@ -122,40 +128,85 @@ function startCleanupWorker({
   };
 }
 
-if (require.main === module) {
-  let worker = null;
-  const startWorker = async () => {
-    if (nodeEnv === 'production') {
-      if (!databaseUrl) throw new Error('DATABASE_URL é obrigatória em produção.');
-      if (!process.env.REDIS_URL) throw new Error('REDIS_URL é obrigatória em produção.');
-      const verifyPool = new Pool({ connectionString: databaseUrl, max: 2 });
-      const runtimeQueue = process.env.REDIS_URL ? createRedisDeviceTaskQueue() : createInMemoryDeviceTaskQueue();
-      await verifyProductionPersistence({
-        nodeEnv,
-        databaseUrl,
-        redisUrl: process.env.REDIS_URL,
-        pool: verifyPool,
-        redisHealth: () => runtimeQueue.health(),
-      });
-      await verifyPool.end();
-    } else if (databaseUrl) {
-      await verifyDatabaseSchema(new Pool({ connectionString: databaseUrl, max: 2 }));
-    }
+async function createResources() {
+  if (!databaseUrl) throw new Error('DATABASE_URL é obrigatória.');
+  const pool = new Pool({ connectionString: databaseUrl, max: 5 });
 
-    worker = startCleanupWorker();
-    await worker.ready;
-  };
+  const queue = process.env.NODE_ENV === 'production' && process.env.REDIS_URL
+    ? createRedisDeviceTaskQueue()
+    : createInMemoryDeviceTaskQueue();
 
-  startWorker().catch(async (error) => {
-    console.error('Cleanup worker indisponível:', error.message);
-    process.exitCode = 1;
-  });
-
-  const shutdown = () => Promise.resolve(worker ? worker.stop() : Promise.resolve())
-    .catch(() => undefined)
-    .finally(() => process.exit(0));
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+  return { pool, queue };
 }
 
-module.exports = { startCleanupWorker };
+async function verifyAndPrepare({ pool, queue }) {
+  if (process.env.NODE_ENV === 'production') {
+    if (!process.env.REDIS_URL) throw new Error('REDIS_URL é obrigatória em produção.');
+    await verifyProductionPersistence({
+      nodeEnv: process.env.NODE_ENV,
+      databaseUrl: process.env.DATABASE_URL,
+      redisUrl: process.env.REDIS_URL,
+      pool,
+      redisHealth: () => queue.health(),
+    });
+  } else {
+    await verifyDatabaseSchema(pool);
+  }
+
+  await queue.health();
+}
+
+async function closeResources({ pool, queue }) {
+  const errors = [];
+  try { await queue.close(); } catch (e) { errors.push(e); }
+  try { await pool.end(); } catch (e) { errors.push(e); }
+  if (errors.length) throw errors[0];
+}
+
+if (require.main === module) {
+  let worker = null;
+  let pool = null;
+  let queue = null;
+
+  const shutdown = async (signal) => {
+    console.log(`Sinal ${signal} recebido. Encerrando cleanup worker...`);
+    if (worker) {
+      await worker.stop();
+    } else if (pool && queue) {
+      await closeResources({ pool, queue });
+    }
+    process.exit(0);
+  };
+
+  const start = async () => {
+    try {
+      const resources = await createResources();
+      pool = resources.pool;
+      queue = resources.queue;
+
+      await verifyAndPrepare({ pool, queue });
+
+      worker = startCleanupWorker({ pool, queue });
+      await worker.ready;
+
+      console.log('Cleanup worker iniciado com sucesso.');
+    } catch (error) {
+      console.error('Falha ao iniciar cleanup worker:', error.message);
+      try { await closeResources({ pool, queue }); } catch { }
+      process.exitCode = 1;
+    }
+  };
+
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+
+  start();
+}
+
+async function closeResources({ pool, queue }) {
+  const errors = [];
+  try { await queue.close(); } catch (e) { }
+  try { await pool.end(); } catch (e) { }
+}
+
+module.exports = { startCleanupWorker, createResources, verifyAndPrepare, closeResources };

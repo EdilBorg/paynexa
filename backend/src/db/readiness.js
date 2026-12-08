@@ -13,7 +13,8 @@ const REQUIRED_TABLES = Object.freeze([
   'integration_operation_deliveries',
   'integration_operation_events',
   'integration_operation_attempts',
-  'integration_delivery_outbox'
+  'integration_delivery_outbox',
+  'integration_operation_cleanup'
 ]);
 
 async function verifyDatabaseSchema(pool, requiredTables = REQUIRED_TABLES) {
