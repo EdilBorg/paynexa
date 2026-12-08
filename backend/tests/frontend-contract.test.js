@@ -36,19 +36,14 @@ test('frontend keeps API-provided device values out of HTML injection sinks', ()
   assert.match(app, /sidebar.*is-open|classList\.toggle\('is-open'\)/s);
 });
 
-test('settings exposes the e-Mola configuration flow without financial credentials', () => {
-  for (const marker of ['emola-number-form', 'emola-number', 'emola-save', '+258', '87XXXXXXX']) assert.match(`${html}\n${app}`, new RegExp(marker.replace('+', '\\+')));
-  assert.match(app, /\/api\/users\/me\/settings/);
-  assert.doesNotMatch(`${html}\n${app}`, /\bPIN\b|\bOTP\b|código de aprovação|approval_code/i);
-});
-
-test('normal accounts hide devices and the dashboard warning follows e-Mola settings', () => {
-  assert.match(app, /role.*ADMIN.*devices|devices.*role.*ADMIN/s);
-  for (const marker of ['emola-dashboard-notice', 'Configure o seu número e-Mola', 'Configurar agora', 'DELETE']) assert.match(app, new RegExp(marker));
-});
-
 test('settings exposes API key management without embedding secrets', () => {
   for (const endpoint of ['/api/users/me/api-key']) assert.match(app, new RegExp(endpoint.replaceAll('/', '\\/')));
   for (const marker of ['api-key-settings', 'Gerar API key', 'Revogar credencial', 'Copiar chave', 'apiKey']) assert.match(app, new RegExp(marker));
   assert.doesNotMatch(html, /api[_-]?key|pnx_live_/i);
+});
+
+test('settings does not expose removed e-Mola configuration', () => {
+  assert.doesNotMatch(`${html}\n${app}\n${css}`, /emola-number-form|emola-number|emola-save|\+258|87XXXXXXX/);
+  assert.doesNotMatch(`${html}\n${app}\n${css}`, /emola-dashboard-notice|Configure o seu número e-Mola|Configurar agora/);
+  assert.doesNotMatch(app, /\/api\/users\/me\/settings/);
 });

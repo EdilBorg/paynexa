@@ -206,9 +206,8 @@ integration('PostgreSQL + Redis real + worker: fluxo completo N/S, O1, O2, PHONE
     const { createApiKey } = require('../src/security/apiKey');
     const { hashCredential } = require('../src/domain/deviceContracts');
 
-    const user = await userRepo.create({ name: 'PG Redis', email: `pgredis-${crypto.randomUUID()}@example.com`, passwordHash: 'scrypt$x$y', role: 'MERCHANT', status: 'ACTIVE' });
-    await userRepo.updateStatus(user.id, 'ACTIVE');
-    await userRepo.updateEmolaNumber(user.id, '871234567');
+  const user = await userRepo.create({ name: 'PG Redis', email: `pgredis-${crypto.randomUUID()}@example.com`, passwordHash: 'scrypt$x$y', role: 'MERCHANT', status: 'ACTIVE' });
+  await userRepo.updateStatus(user.id, 'ACTIVE');
     const { keyPrefix, keySalt, keyHash } = createApiKey();
     const apiKeyRow = await userRepo.createApiKey({ userId: user.id, keyPrefix, keySalt, keyHash });
     const device = await deviceRepo.create({ ownerId: user.id, externalReference: 'pg-redis-dev', displayName: 'Android Real', credentialHash: hashCredential('secret-pg-redis') });
@@ -221,7 +220,7 @@ integration('PostgreSQL + Redis real + worker: fluxo completo N/S, O1, O2, PHONE
     try {
       const s1 = await service.stage1({ user, apiKeyId: apiKeyRow.id, idempotencyKey: 'rpg-1', body: { N: '001', S: '02' } });
       await service.stage2({ user, operationId: s1.operation_id, idempotencyKey: 'rpg-2', body: { O1: '003' } });
-      const s3 = await service.stage3({ user, operationId: s1.operation_id, idempotencyKey: 'rpg-3', body: { O2: '004' } });
+      const s3 = await service.stage3({ user, operationId: s1.operation_id, idempotencyKey: 'rpg-3', body: { O2: '004', PHONE: '871234567' } });
       assert.equal(s3.status, 'WAITING_DELIVERY');
       assert.equal(s3.delivery_summary.queued, 4);
 

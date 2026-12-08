@@ -11,6 +11,7 @@
     "db:migrate": "node backend/src/db/migrate.js",
     "admin:bootstrap": "node backend/src/cli/bootstrapAdmin.js",
     "worker:devices": "node backend/src/workers/deviceTaskWorker.js",
+    "worker:cleanup": "node backend/src/workers/cleanupWorker.js",
     "test": "node --test",
     "test:redis:integration": "node scripts/run-redis-integration.js",
     "test:watch": "node --test --watch"

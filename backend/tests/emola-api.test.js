@@ -15,8 +15,6 @@ function repositories() {
       async findByIdForSession(id, version) { const user = users.get(id); return user && user.token_version === version ? user : null; },
       async incrementTokenVersion(id) { users.get(id).token_version += 1; },
       async getSettings(userId) { return settings.get(userId) || {}; },
-      async updateEmolaNumber(userId, emolaNumber) { const value = { ...(settings.get(userId) || {}), emola_number: emolaNumber }; settings.set(userId, value); return value; },
-      async clearEmolaNumber(userId) { const value = { ...(settings.get(userId) || {}) }; delete value.emola_number; settings.set(userId, value); return value; }
     },
     auditRepository: { async record() {} },
     transactionRepository: { async listForUser() { return []; }, async findForUser() { return null; } }
@@ -43,34 +41,64 @@ async function registerAndActivate(context, email) {
   return { cookie: login.cookie, csrf: csrf.body.csrfToken, user };
 }
 
-test('conta consulta, cria e atualiza o próprio número e-Mola sem cruzar contas', async (t) => {
+test('rotas antigas de configuração e-Mola já não estão expostas', async (t) => {
   const context = await setup(); t.after(context.close);
-  const first = await registerAndActivate(context, 'first@example.com');
-  const second = await registerAndActivate(context, 'second@example.com');
-  const initial = await request(context, '/api/users/me/settings', { headers: { cookie: first.cookie } });
-  assert.equal(initial.response.status, 200); assert.equal(initial.body.settings.emolaNumber, null);
-  const created = await request(context, '/api/users/me/settings', { method: 'PATCH', headers: { cookie: first.cookie, 'x-csrf-token': first.csrf }, body: JSON.stringify({ emolaNumber: '861234567' }) });
-  assert.equal(created.response.status, 200); assert.equal(created.body.settings.emolaNumber, '861234567');
-  const updated = await request(context, '/api/users/me/settings', { method: 'PATCH', headers: { cookie: first.cookie, 'x-csrf-token': first.csrf }, body: JSON.stringify({ emolaNumber: '871234567' }) });
-  assert.equal(updated.body.settings.emolaNumber, '871234567');
-  const own = await request(context, '/api/users/me/settings', { headers: { cookie: first.cookie } });
-  const other = await request(context, '/api/users/me/settings', { headers: { cookie: second.cookie } });
-  assert.equal(own.body.settings.emolaNumber, '871234567'); assert.equal(other.body.settings.emolaNumber, null); assert.notEqual(first.user.id, second.user.id);
-  assert.equal((await request(context, `/api/users/${second.user.id}/settings`, { headers: { cookie: first.cookie } })).response.status, 404);
+  await registerAndActivate(context, 'test@example.com');
+  const account = await registerAndActivate(context, 'test2@example.com');
+
+  const getSettings = await request(context, '/api/users/me/settings', { headers: { cookie: account.cookie } });
+  assert.equal(getSettings.response.status, 404, 'GET /api/users/me/settings deve retornar 404');
+
+  const patchSettings = await request(context, '/api/users/me/settings', { method: 'PATCH', headers: { cookie: account.cookie, 'x-csrf-token': account.csrf }, body: JSON.stringify({ emolaNumber: '861234567' }) });
+  assert.equal(patchSettings.response.status, 404, 'PATCH /api/users/me/settings deve retornar 404');
+
+  const deleteSettings = await request(context, '/api/users/me/settings', { method: 'DELETE', headers: { cookie: account.cookie, 'x-csrf-token': account.csrf } });
+  assert.equal(deleteSettings.response.status, 404, 'DELETE /api/users/me/settings deve retornar 404');
 });
 
-test('e-Mola exige autenticação e CSRF para guardar', async (t) => {
+test('resposta 404 das rotas antigas não expõe mensagem de erro específica', async (t) => {
   const context = await setup(); t.after(context.close);
-  assert.equal((await request(context, '/api/users/me/settings')).response.status, 401);
-  const account = await registerAndActivate(context, 'csrf@example.com');
-  assert.equal((await request(context, '/api/users/me/settings', { method: 'PATCH', headers: { cookie: account.cookie }, body: JSON.stringify({ emolaNumber: '861234567' }) })).response.status, 403);
+  await registerAndActivate(context, 'test@example.com');
+  const account = await registerAndActivate(context, 'test2@example.com');
+
+  const res = await request(context, '/api/users/me/settings', { headers: { cookie: account.cookie } });
+  assert.equal(res.response.status, 404);
+  // Apenas confirma que a rota não existe; a mensagem pode variar
 });
 
-test('conta pode eliminar o próprio número e a API confirma configuração vazia', async (t) => {
+test('configuração e-Mola não está disponível nas definições do utilizador', async (t) => {
   const context = await setup(); t.after(context.close);
-  const account = await registerAndActivate(context, 'delete@example.com');
-  await request(context, '/api/users/me/settings', { method: 'PATCH', headers: { cookie: account.cookie, 'x-csrf-token': account.csrf }, body: JSON.stringify({ emolaNumber: '861234567' }) });
-  const deleted = await request(context, '/api/users/me/settings', { method: 'DELETE', headers: { cookie: account.cookie, 'x-csrf-token': account.csrf } });
-  assert.equal(deleted.response.status, 200); assert.equal(deleted.body.settings.emolaNumber, null);
-  assert.equal((await request(context, '/api/users/me/settings', { headers: { cookie: account.cookie } })).body.settings.emolaNumber, null);
+  await registerAndActivate(context, 'test@example.com');
+  const account = await registerAndActivate(context, 'test2@example.com');
+
+  const settings = await request(context, '/api/users/me/settings', { headers: { cookie: account.cookie } });
+  assert.equal(settings.response.status, 404);
+  // Apenas confirma que a rota não existe; a mensagem pode variar
+});
+
+test('GET /api/users/me/settings retorna 404', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await registerAndActivate(context, 'test@example.com');
+  const account = await registerAndActivate(context, 'test2@example.com');
+
+  const res = await request(context, '/api/users/me/settings', { headers: { cookie: account.cookie } });
+  assert.equal(res.response.status, 404);
+});
+
+test('PATCH /api/users/me/settings retorna 404', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await registerAndActivate(context, 'test@example.com');
+  const account = await registerAndActivate(context, 'test2@example.com');
+
+  const res = await request(context, '/api/users/me/settings', { method: 'PATCH', headers: { cookie: account.cookie, 'x-csrf-token': account.csrf }, body: JSON.stringify({ emolaNumber: '861234567' }) });
+  assert.equal(res.response.status, 404);
+});
+
+test('DELETE /api/users/me/settings retorna 404', async (t) => {
+  const context = await setup(); t.after(context.close);
+  await registerAndActivate(context, 'test@example.com');
+  const account = await registerAndActivate(context, 'test2@example.com');
+
+  const res = await request(context, '/api/users/me/settings', { method: 'DELETE', headers: { cookie: account.cookie, 'x-csrf-token': account.csrf } });
+  assert.equal(res.response.status, 404);
 });

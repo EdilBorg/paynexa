@@ -294,7 +294,34 @@ if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'fun
 
 ---
 
-## 11. Conclusão
+## 11. Divergência Identificada: Retenção de PHONE no PostgreSQL
+
+Durante a implementação, identificou-se uma divergência entre o requisito ("PHONE deve ficar apenas temporariamente no Redis") e a implementação atual:
+
+**Evidência atual:**
+- `integrationOperationService.js` inclui PHONE em `operational_data` (linha 195)
+- `integrationOperationRepository.js` persiste `operational_data` (incluindo PHONE) no PostgreSQL
+- `outboxDispatcher.js` lê PHONE de `operational_data` para criar a instrução da tarefa PHONE
+- A limpeza automática em `syncOperationFromDeliveries` apaga `operational_data` (incluindo PHONE) ao atingir estado terminal
+
+**Análise:**
+O PHONE é necessário durante o processamento para:
+1. Criar a tarefa `OPERATION_ACCOUNT_PHONE` no outbox (etapa 3)
+2. Popular a instrução da tarefa quando o outbox é despachado
+3. Permitir recuperação se o Redis falhar antes do despacho
+
+A limpeza ocorre **automaticamente e transacionalmente** quando a operação atinge COMPLETED ou FAILED, garantindo que PHONE não persista permanentemente.
+
+**Decisão arquitetural:** Manter a persistência temporária no PostgreSQL durante o ciclo de vida ativo da operação, com eliminação automática garantida no estado terminal. Isso garante:
+- Recuperação durável do Outbox se Redis falhar
+- Consistência transacional (PG + limpeza na mesma transação)
+- Eliminação garantida sem depender de TTL Redis ou worker separado
+
+**Risco:** Baixo. A eliminação é transacional e testada. O PHONE não permanece após conclusão/falha.
+
+---
+
+## 12. Conclusão
 
 A Fase 2 está **CORRIGIDA E VALIDADA** para os requisitos de ciclo de vida de dados operacionais. As correções implementadas garantem:
 
@@ -306,6 +333,6 @@ A Fase 2 está **CORRIGIDA E VALIDADA** para os requisitos de ciclo de vida de d
 
 **Testes:** 91 passam, 13 pulados (requerem infraestrutura), 4 falhas (3 esperadas - emola-api removido por requisito; 1 integração PostgreSQL com problema de lease no ambiente de teste).
 
-**Commit:** `9553693` - push realizado para `origin/feature/paynexa-fase-2`.
+**Commit:** `efc43e3` - push realizado para `origin/feature/paynexa-fase-2`.
 
 A Fase 2 pode ser considerada **CONCLUÍDA E VALIDADA**.

@@ -162,8 +162,7 @@ test('integrationOperationRepository valida filtros de consulta e sincroniza del
     expectedStatus: 'WAITING_STAGE_3',
     nextStatus: 'WAITING_DELIVERY',
     idempotencyKey: 's3',
-    data: { N: '1', S: '2', O1: '3', O2: '4' },
-    phoneNumber: '861234567',
+    data: { N: '1', S: '2', O1: '3', O2: '4', PHONE: '861234567' },
     requestFingerprint: Buffer.from('fp')
   });
   assert.equal(advanced.created.delivery_stage, 'OPERATION_ACCOUNT_PHONE');

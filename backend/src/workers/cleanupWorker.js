@@ -126,13 +126,18 @@ if (require.main === module) {
   let worker = null;
   const startWorker = async () => {
     if (nodeEnv === 'production') {
+      if (!databaseUrl) throw new Error('DATABASE_URL é obrigatória em produção.');
+      if (!process.env.REDIS_URL) throw new Error('REDIS_URL é obrigatória em produção.');
+      const verifyPool = new Pool({ connectionString: databaseUrl, max: 2 });
+      const runtimeQueue = process.env.REDIS_URL ? createRedisDeviceTaskQueue() : createInMemoryDeviceTaskQueue();
       await verifyProductionPersistence({
         nodeEnv,
         databaseUrl,
         redisUrl: process.env.REDIS_URL,
-        pool: new Pool({ connectionString: databaseUrl, max: 2 }),
-        redisHealth: () => Promise.resolve(true),
+        pool: verifyPool,
+        redisHealth: () => runtimeQueue.health(),
       });
+      await verifyPool.end();
     } else if (databaseUrl) {
       await verifyDatabaseSchema(new Pool({ connectionString: databaseUrl, max: 2 }));
     }
