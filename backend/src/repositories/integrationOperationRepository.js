@@ -114,8 +114,8 @@ function repository(database = pool) {
       [operationId, ownerId, deviceId, taskId, taskType]
     )).rows[0];
     const outbox = (await client.query(
-      `INSERT INTO integration_delivery_outbox (operation_id, delivery_id, owner_id, device_id, task_id, task_type, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'PENDING')
+      `INSERT INTO integration_delivery_outbox (operation_id, delivery_id, owner_id, device_id, task_id, task_type, status, payload)
+       VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', '{}'::jsonb)
        RETURNING id`,
       [operationId, delivery.id, ownerId, deviceId, taskId, taskType]
     )).rows[0];
