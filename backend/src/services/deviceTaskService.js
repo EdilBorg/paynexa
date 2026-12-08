@@ -173,6 +173,19 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
       return result;
     },
 
+    async renew(device, input) {
+      const task = await requireQueue().renew({ ...input, ownerId: device.ownerId, deviceId: device.id });
+      await audit({
+        actorUserId: device.ownerId,
+        targetUserId: device.ownerId,
+        action: 'DEVICE_TASK_LEASE_RENEWED',
+        entityType: 'DEVICE_TASK',
+        entityId: task.taskId,
+        details: { leaseId: task.leaseId, leaseExpiresAt: task.leaseExpiresAt }
+      });
+      return task;
+    },
+
     syncRecoveredTask,
 
     async cleanupOperationQueue(operationId, ownerId) {

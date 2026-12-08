@@ -72,8 +72,8 @@ Cada operação completa gera 4 tarefas independentes na fila, entregues uma a u
 |---|---|---|
 | `OPERATION_STAGE_N_S` | Etapa 1 (N e S juntos na mesma tarefa) | `{ "N": "<1..500 chars>", "S": "<1..500 chars>" }` |
 | `OPERATION_STAGE_O1` | Etapa 2 (O1 independente) | `{ "O1": "<1..500 chars>" }` |
-| `OPERATION_STAGE_O2` | Etapa 3 (O2 independente) | `{ "O2": "<1..500 chars>" }` |
-| `OPERATION_ACCOUNT_PHONE` | Número configurado na conta após O2 | `{ "phoneNumber": "86XXXXXXX" }` (ou `87XXXXXXX`) |
+| `OPERATION_STAGE_O2` | Etapa 3 (O2 e PHONE juntos) | `{ "O2": "<1..500 chars>", "PHONE": "86XXXXXXX" }` (ou `87XXXXXXX`) |
+| `OPERATION_ACCOUNT_PHONE` | Número configurado após O2 | `{ "phoneNumber": "86XXXXXXX" }` (ou `87XXXXXXX`) |
 
 O Automate deve ler `task.taskType` e fazer dispatch por ramificação (`Switch` / `Expression`) apenas para esses quatro tipos conhecidos.
 
@@ -84,7 +84,7 @@ O Automate deve ler `task.taskType` e fazer dispatch por ramificação (`Switch`
 - Para `OPERATION_STAGE_N_S`: ler `task.instruction.N` e `task.instruction.S` (strings, preservando zeros à esquerda e até 500 caracteres cada).
 - Para `OPERATION_STAGE_O1`: ler `task.instruction.O1` (string até 500 caracteres).
 - Para `OPERATION_STAGE_O2`: ler `task.instruction.O2` (string até 500 caracteres).
-- Para `OPERATION_ACCOUNT_PHONE`: ler `task.instruction.phoneNumber` (definido pelo servidor a partir de `user_settings.settings.emola_number` da conta proprietária).
+- Para `OPERATION_ACCOUNT_PHONE`: ler `task.instruction.phoneNumber` (definido pelo servidor a partir do campo `PHONE` enviado no pedido da etapa 3 junto com O2, e disponibilizado como tarefa independente após O2 ser concluído).
 
 ---
 

@@ -9,5 +9,6 @@ module.exports = function deviceTaskRoutes(dependencies) {
   router.post('/:taskId/received', controller.received);
   router.post('/:taskId/completed', controller.completed);
   router.post('/:taskId/failed', controller.failed);
+  router.post('/:taskId/renew', controller.renew);
   return router;
 };

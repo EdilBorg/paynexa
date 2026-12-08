@@ -143,6 +143,28 @@ function createInMemoryDeviceTaskQueue(options = {}) {
       return { task: toTaskResponse(task), retryScheduled: retry };
     },
 
+    async renew(input) {
+      const task = findOwned(input, 'renew');
+      if (task.status === TASK_STATES.COMPLETED) {
+        throw taskError('Tarefa já concluída; não é possível renovar o lease.', 409);
+      }
+      if (task.status === TASK_STATES.FAILED) {
+        throw taskError('Tarefa já falhou; não é possível renovar o lease.', 409);
+      }
+      if (task.status === TASK_STATES.AVAILABLE) {
+        throw taskError('Tarefa não está atribuída; não é possível renovar o lease.', 409);
+      }
+      if (![TASK_STATES.CLAIMED, TASK_STATES.RECEIVED].includes(task.status)) {
+        throw taskError('Tarefa não está num estado que permita renovação do lease.', 409);
+      }
+      const now = clock();
+      if (task.leaseExpiresAt && task.leaseExpiresAt <= now) {
+        throw taskError('Lease expirado; não é possível renovar.', 409);
+      }
+      task.leaseExpiresAt = now + leaseMs;
+      return toTaskResponse(task);
+    },
+
     async recoverExpired() {
       const drained = pendingRecovered.splice(0, pendingRecovered.length);
       return [...drained, ...expireLeases()];

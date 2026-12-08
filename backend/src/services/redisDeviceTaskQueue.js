@@ -378,6 +378,31 @@ function createRedisDeviceTaskQueue(options = {}) {
       return { task: updated, retryScheduled };
     },
 
+    async renew(input) {
+      return mutate(input, 'renew', (current) => {
+        if (current.status === TASK_STATES.COMPLETED) {
+          throw taskError('Tarefa já concluída; não é possível renovar o lease.', 409);
+        }
+        if (current.status === TASK_STATES.FAILED) {
+          throw taskError('Tarefa já falhou; não é possível renovar o lease.', 409);
+        }
+        if (current.status === TASK_STATES.AVAILABLE) {
+          throw taskError('Tarefa não está atribuída; não é possível renovar o lease.', 409);
+        }
+        if (![TASK_STATES.CLAIMED, TASK_STATES.RECEIVED].includes(current.status)) {
+          throw taskError('Tarefa não está num estado que permita renovação do lease.', 409);
+        }
+        const now = clock();
+        if (current.leaseExpiresAt && current.leaseExpiresAt <= now) {
+          throw taskError('Lease expirado; não é possível renovar.', 409);
+        }
+        return {
+          ...current,
+          leaseExpiresAt: now + leaseMs
+        };
+      });
+    },
+
     async recoverExpired() {
       return withLock('lease-recovery', async (assertOwned) => {
         const drained = pendingRecovered.splice(0, pendingRecovered.length);
