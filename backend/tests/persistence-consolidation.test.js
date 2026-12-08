@@ -236,73 +236,103 @@ test('readiness e /health bloqueiam arranque ou estado saudável com PostgreSQL 
   assert.deepEqual(await res.json(), { status: 'degraded', database: 'unavailable' });
 });
 
-test('verifyProductionPersistence valida DATABASE_SSL_MODE em produção', async (t) => {
+test('verifyProductionPersistence não exige DATABASE_SSL_MODE e mantém PostgreSQL e Redis', async () => {
   const mockPool = {
     query: async (sql) => {
       if (sql.includes('SELECT 1')) return { rows: [] };
       if (sql.includes('FROM pg_tables')) {
-        return { rows: REQUIRED_TABLES.map(tablename => ({ tablename })) };
+        return { rows: REQUIRED_TABLES.map((tablename) => ({ tablename })) };
       }
       return { rows: [] };
     }
   };
   const mockRedisHealth = async () => true;
 
+  await verifyProductionPersistence({
+    nodeEnv: 'production',
+    databaseUrl: 'postgres://db',
+    redisUrl: 'redis://localhost:6379',
+    pool: mockPool,
+    redisHealth: mockRedisHealth
+  });
+
   await assert.rejects(
-    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: 'invalid', pool: mockPool, redisHealth: mockRedisHealth }),
-    /DATABASE_SSL_MODE inválida/
+    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: '', redisUrl: 'redis://localhost:6379', pool: mockPool, redisHealth: mockRedisHealth }),
+    /DATABASE_URL é obrigatória/
   );
   await assert.rejects(
-    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: undefined, pool: mockPool }),
-    /DATABASE_SSL_MODE é obrigatória/
-  );
-  await assert.rejects(
-    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: 'allow', pool: mockPool, redisHealth: mockRedisHealth }),
-    /DATABASE_SSL_MODE inválida/
-  );
-  await assert.rejects(
-    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: 'prefer', pool: mockPool, redisHealth: mockRedisHealth }),
-    /DATABASE_SSL_MODE inválida/
+    () => verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: '', pool: mockPool, redisHealth: mockRedisHealth }),
+    /REDIS_URL é obrigatória/
   );
 
-  // Valid modes should not throw
-  for (const mode of ['disable', 'require', 'verify-ca', 'verify-full']) {
-    await verifyProductionPersistence({ nodeEnv: 'production', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379', databaseSslMode: mode, pool: mockPool, redisHealth: mockRedisHealth });
-  }
+  const incompletePool = {
+    query: async (sql) => {
+      if (sql.includes('FROM pg_tables')) {
+        return { rows: REQUIRED_TABLES.filter((table) => table !== 'users').map((tablename) => ({ tablename })) };
+      }
+      return { rows: [] };
+    }
+  };
+  await assert.rejects(
+    () => verifyProductionPersistence({
+      nodeEnv: 'production',
+      databaseUrl: 'postgres://db',
+      redisUrl: 'redis://localhost:6379',
+      pool: incompletePool,
+      redisHealth: mockRedisHealth
+    }),
+    /Esquema PostgreSQL incompleto/
+  );
+  await assert.rejects(
+    () => verifyProductionPersistence({
+      nodeEnv: 'production',
+      databaseUrl: 'postgres://db',
+      redisUrl: 'redis://localhost:6379',
+      pool: mockPool,
+      redisHealth: async () => false
+    }),
+    /Redis indisponível/
+  );
 
-  // Non-production should not require DATABASE_SSL_MODE
-  await verifyProductionPersistence({ nodeEnv: 'development', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379' });
-  await verifyProductionPersistence({ nodeEnv: 'test', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379' });
+  await verifyProductionPersistence({ nodeEnv: 'development' });
+  await verifyProductionPersistence({ nodeEnv: 'test' });
 });
 
-test('config env valida DATABASE_SSL_MODE', async (t) => {
-  const originalEnv = process.env.DATABASE_SSL_MODE;
+test('config env não depende de DATABASE_SSL_MODE', async () => {
+  const originalSslMode = process.env.DATABASE_SSL_MODE;
   const originalNodeEnv = process.env.NODE_ENV;
   const originalAuthSecret = process.env.AUTH_SECRET;
+  const originalDatabaseUrl = process.env.DATABASE_URL;
 
   try {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_SECRET = 'development-only-change-me-development-only-change-me';
+    process.env.DATABASE_URL = 'postgres://user:pass@localhost/db';
 
-    // Valid modes should not throw
-    for (const mode of ['disable', 'require', 'verify-ca', 'verify-full']) {
+    for (const mode of ['disable', 'require', 'verify-ca', 'verify-full', 'invalid', 'allow', 'prefer']) {
       process.env.DATABASE_SSL_MODE = mode;
-      // Need to clear module cache to re-evaluate
       delete require.cache[require.resolve('../src/config/env')];
-      const { databaseSslMode } = require('../src/config/env');
-      assert.equal(databaseSslMode, mode);
+      const env = require('../src/config/env');
+      assert.equal(Object.hasOwn(env, 'databaseSslMode'), false);
+      assert.equal(env.databaseUrl, 'postgres://user:pass@localhost/db');
+      assert.equal(env.authSecret, process.env.AUTH_SECRET);
+      assert.equal(env.nodeEnv, 'production');
     }
 
-    // Invalid modes should throw
-    for (const invalidMode of ['invalid', 'allow', 'prefer']) {
-      process.env.DATABASE_SSL_MODE = invalidMode;
-      delete require.cache[require.resolve('../src/config/env')];
-      assert.throws(() => require('../src/config/env'), /DATABASE_SSL_MODE inválido/);
-    }
+    delete process.env.DATABASE_SSL_MODE;
+    delete require.cache[require.resolve('../src/config/env')];
+    const envWithoutMode = require('../src/config/env');
+    assert.equal(Object.hasOwn(envWithoutMode, 'databaseSslMode'), false);
   } finally {
-    process.env.DATABASE_SSL_MODE = originalEnv;
-    process.env.NODE_ENV = originalNodeEnv;
-    process.env.AUTH_SECRET = originalAuthSecret;
+    if (originalSslMode === undefined) delete process.env.DATABASE_SSL_MODE;
+    else process.env.DATABASE_SSL_MODE = originalSslMode;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+    if (originalAuthSecret === undefined) delete process.env.AUTH_SECRET;
+    else process.env.AUTH_SECRET = originalAuthSecret;
+    if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = originalDatabaseUrl;
+    delete require.cache[require.resolve('../src/config/env')];
   }
 });
 
@@ -561,163 +591,67 @@ test('dispatchPendingForOperation e deviceTaskService.completed usam backoff pro
   assert.equal(queue._tasks.size, 2);
 });
 
-test('pool buildSslConfig retorna configuração TLS correta para cada modo', async (t) => {
-  function createPoolModule(sslMode) {
-    delete require.cache[require.resolve('../src/config/env')];
-    delete require.cache[require.resolve('../src/db/pool')];
-    process.env.DATABASE_SSL_MODE = sslMode;
+test('pool não configura ssl no cliente PostgreSQL', async () => {
+  const originalSslMode = process.env.DATABASE_SSL_MODE;
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalAuthSecret = process.env.AUTH_SECRET;
+  const originalDatabaseUrl = process.env.DATABASE_URL;
+
+  function loadPool(sslMode) {
+    if (sslMode === undefined) delete process.env.DATABASE_SSL_MODE;
+    else process.env.DATABASE_SSL_MODE = sslMode;
     process.env.NODE_ENV = 'production';
     process.env.AUTH_SECRET = 'development-only-change-me-development-only-change-me';
     process.env.DATABASE_URL = 'postgres://user:pass@localhost/db';
+    delete require.cache[require.resolve('../src/config/env')];
+    delete require.cache[require.resolve('../src/db/pool')];
     return require('../src/db/pool');
   }
 
   try {
-    // Test disable mode - no SSL
-    const poolDisable = createPoolModule('disable');
-    assert.equal(poolDisable.options.ssl, undefined);
-
-    // Test require mode - full validation
-    const poolRequire = createPoolModule('require');
-    assert.deepEqual(poolRequire.options.ssl, { rejectUnauthorized: true });
-
-    // Test verify-ca mode - CA validation only, no hostname check
-    const poolVerifyCa = createPoolModule('verify-ca');
-    assert.equal(poolVerifyCa.options.ssl.rejectUnauthorized, true);
-    assert.equal(typeof poolVerifyCa.options.ssl.checkServerIdentity, 'function');
-    // verify-ca should not throw on hostname mismatch (returns undefined)
-    assert.equal(poolVerifyCa.options.ssl.checkServerIdentity('host', {}), undefined);
-
-    // Test verify-full mode - full validation (same as require)
-    const poolVerifyFull = createPoolModule('verify-full');
-    assert.deepEqual(poolVerifyFull.options.ssl, { rejectUnauthorized: true });
-
-    // Test that allow and prefer are rejected by env config
-    process.env.DATABASE_SSL_MODE = 'allow';
-    delete require.cache[require.resolve('../src/config/env')];
-    assert.throws(() => require('../src/config/env'), /DATABASE_SSL_MODE inválido/);
-
-    process.env.DATABASE_SSL_MODE = 'prefer';
-    delete require.cache[require.resolve('../src/config/env')];
-    assert.throws(() => require('../src/config/env'), /DATABASE_SSL_MODE inválido/);
-  } finally {
-    delete process.env.DATABASE_SSL_MODE;
-    delete process.env.NODE_ENV;
-    delete process.env.AUTH_SECRET;
-    delete process.env.DATABASE_URL;
-  }
-});
-
-test('config flow: env → server → readiness usa databaseSslMode consistente', async (t) => {
-  const originalEnv = { ...process.env };
-
-  try {
-    process.env.NODE_ENV = 'production';
-    process.env.AUTH_SECRET = 'development-only-change-me-development-only-change-me';
-    process.env.DATABASE_URL = 'postgres://user:pass@localhost/db';
-    process.env.REDIS_URL = 'redis://localhost:6379';
-    process.env.DATABASE_SSL_MODE = 'verify-full';
-
-    // Clear module caches
-    delete require.cache[require.resolve('../src/config/env')];
-    delete require.cache[require.resolve('../src/db/pool')];
-    delete require.cache[require.resolve('../src/db/readiness')];
-    delete require.cache[require.resolve('../src/server')];
-
-    const { databaseSslMode: envSslMode } = require('../src/config/env');
-    const pool = require('../src/db/pool');
-    const { verifyProductionPersistence } = require('../src/db/readiness');
-
-    assert.equal(envSslMode, 'verify-full');
-    assert.deepEqual(pool.options.ssl, { rejectUnauthorized: true });
-
-    // Verify readiness accepts the config value
-    const mockPool = {
-      query: async (sql) => {
-        if (sql.includes('SELECT 1')) return { rows: [] };
-        if (sql.includes('FROM pg_tables')) {
-          return { rows: REQUIRED_TABLES.map(tablename => ({ tablename })) };
-        }
-        return { rows: [] };
-      }
-    };
-    const mockRedisHealth = async () => true;
-
-    await verifyProductionPersistence({
-      nodeEnv: 'production',
-      databaseUrl: process.env.DATABASE_URL,
-      redisUrl: process.env.REDIS_URL,
-      databaseSslMode: envSslMode,
-      pool: mockPool,
-      redisHealth: mockRedisHealth
-    });
-  } finally {
-    Object.assign(process.env, originalEnv);
-  }
-});
-
-test('readiness rejeita certificados inválidos nos modos seguros (require, verify-full)', async (t) => {
-  const mockPool = {
-    query: async (sql) => {
-      if (sql.includes('SELECT 1')) return { rows: [] };
-      if (sql.includes('FROM pg_tables')) {
-        return { rows: REQUIRED_TABLES.map(tablename => ({ tablename })) };
-      }
-      return { rows: [] };
+    for (const mode of [undefined, 'disable', 'require', 'verify-ca', 'verify-full', 'allow', 'prefer']) {
+      const pool = loadPool(mode);
+      assert.equal(Object.hasOwn(pool.options, 'ssl'), false);
+      assert.equal(pool.options.connectionString, 'postgres://user:pass@localhost/db');
+      assert.equal(pool.options.max, 10);
+      assert.equal(pool.options.idleTimeoutMillis, 30_000);
+      assert.equal(JSON.stringify(pool.options).includes('rejectUnauthorized'), false);
     }
-  };
-  const mockRedisHealth = async () => true;
-
-  // These modes should be accepted by readiness (config validation)
-  for (const mode of ['require', 'verify-full']) {
-    await verifyProductionPersistence({
-      nodeEnv: 'production',
-      databaseUrl: 'postgres://db',
-      redisUrl: 'redis://localhost:6379',
-      databaseSslMode: mode,
-      pool: mockPool,
-      redisHealth: mockRedisHealth
-    });
-  }
-
-  // verify-ca should also be accepted (validates CA but not hostname)
-  await verifyProductionPersistence({
-    nodeEnv: 'production',
-    databaseUrl: 'postgres://db',
-    redisUrl: 'redis://localhost:6379',
-    databaseSslMode: 'verify-ca',
-    pool: mockPool,
-    redisHealth: mockRedisHealth
-  });
-});
-
-test('disable mode permite ligação sem TLS quando explicitamente configurado', async (t) => {
-  const originalEnv = { ...process.env };
-
-  try {
-    process.env.NODE_ENV = 'development';
-    process.env.DATABASE_SSL_MODE = 'disable';
-    process.env.DATABASE_URL = 'postgres://user:pass@localhost/db';
-
+  } finally {
+    if (originalSslMode === undefined) delete process.env.DATABASE_SSL_MODE;
+    else process.env.DATABASE_SSL_MODE = originalSslMode;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+    if (originalAuthSecret === undefined) delete process.env.AUTH_SECRET;
+    else process.env.AUTH_SECRET = originalAuthSecret;
+    if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = originalDatabaseUrl;
     delete require.cache[require.resolve('../src/config/env')];
     delete require.cache[require.resolve('../src/db/pool')];
-
-    const { databaseSslMode } = require('../src/config/env');
-    const pool = require('../src/db/pool');
-
-    assert.equal(databaseSslMode, 'disable');
-    assert.equal(pool.options.ssl, undefined);
-
-    // In non-production, readiness should not require DATABASE_SSL_MODE
-    const { verifyProductionPersistence } = require('../src/db/readiness');
-    const mockPool = { query: async () => ({ rows: [] }) };
-    await verifyProductionPersistence({ nodeEnv: 'development', databaseUrl: 'postgres://db', redisUrl: 'redis://localhost:6379' });
-  } finally {
-    Object.assign(process.env, originalEnv);
   }
 });
 
-test('regressão: servidor continua a verificar PostgreSQL e Redis em produção', async (t) => {
+test('arranque de produção não referencia DATABASE_SSL_MODE', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const files = [
+    '../src/db/pool.js',
+    '../src/config/env.js',
+    '../src/db/readiness.js',
+    '../src/server.js'
+  ];
+
+  for (const relativePath of files) {
+    const source = fs.readFileSync(path.join(__dirname, relativePath), 'utf8');
+    assert.equal(source.includes('DATABASE_SSL_MODE'), false, relativePath);
+    assert.equal(source.includes('databaseSslMode'), false, relativePath);
+    assert.equal(source.includes('buildSslConfig'), false, relativePath);
+    assert.equal(source.includes('rejectUnauthorized'), false, relativePath);
+    assert.equal(source.includes('NODE_TLS_REJECT_UNAUTHORIZED'), false, relativePath);
+  }
+});
+
+test('regressão: servidor continua a verificar PostgreSQL e Redis em produção', async () => {
   const originalEnv = { ...process.env };
 
   try {
@@ -725,7 +659,7 @@ test('regressão: servidor continua a verificar PostgreSQL e Redis em produção
     process.env.AUTH_SECRET = 'development-only-change-me-development-only-change-me';
     process.env.DATABASE_URL = 'postgres://user:pass@localhost/db';
     process.env.REDIS_URL = 'redis://localhost:6379';
-    process.env.DATABASE_SSL_MODE = 'require';
+    delete process.env.DATABASE_SSL_MODE;
 
     delete require.cache[require.resolve('../src/config/env')];
     delete require.cache[require.resolve('../src/db/pool')];
@@ -754,7 +688,6 @@ test('regressão: servidor continua a verificar PostgreSQL e Redis em produção
       nodeEnv: 'production',
       databaseUrl: process.env.DATABASE_URL,
       redisUrl: process.env.REDIS_URL,
-      databaseSslMode: 'require',
       pool: mockPool,
       redisHealth: mockRedisHealth
     });
@@ -765,7 +698,6 @@ test('regressão: servidor continua a verificar PostgreSQL e Redis em produção
         nodeEnv: 'production',
         databaseUrl: process.env.DATABASE_URL,
         redisUrl: process.env.REDIS_URL,
-        databaseSslMode: 'require',
         pool: mockPool,
         redisHealth: null
       }),

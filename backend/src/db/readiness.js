@@ -33,13 +33,10 @@ async function verifyDatabaseSchema(pool, requiredTables = REQUIRED_TABLES) {
   }
 }
 
-const SSL_MODES = Object.freeze(['disable', 'require', 'verify-ca', 'verify-full']);
-
 async function verifyProductionPersistence({
   nodeEnv,
   databaseUrl,
   redisUrl,
-  databaseSslMode,
   pool,
   redisHealth
 } = {}) {
@@ -49,12 +46,6 @@ async function verifyProductionPersistence({
   }
   if (!redisUrl) {
     throw new Error('REDIS_URL é obrigatória em ambiente de produção.');
-  }
-  if (!databaseSslMode) {
-    throw new Error('DATABASE_SSL_MODE é obrigatória em ambiente de produção.');
-  }
-  if (!SSL_MODES.includes(databaseSslMode)) {
-    throw new Error(`DATABASE_SSL_MODE inválida: ${databaseSslMode}. Valores permitidos: ${SSL_MODES.join(', ')}`);
   }
   await verifyDatabaseSchema(pool);
   if (typeof redisHealth !== 'function' || !(await redisHealth())) {
