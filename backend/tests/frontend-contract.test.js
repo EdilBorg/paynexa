@@ -121,3 +121,79 @@ test('revoke button enabled when key configured, disabled otherwise', () => {
   assert.match(app, /revoke\.disabled\s*=\s*false/);
   assert.match(app, /revoke\.disabled\s*=\s*true/);
 });
+
+test('global [hidden] rule overrides display:flex/grid in CSS', () => {
+  assert.match(css, /\[hidden\]\s*\{[^}]*display\s*:\s*none\s*!important/);
+});
+
+test('loading-state element starts hidden in HTML', () => {
+  assert.match(html, /id="loading-state"[^>]*hidden/);
+});
+
+test('setLoading only toggles hidden on loading-state, no global barrier during dashboard', () => {
+  const loadDashboardFn = app.match(/async function loadDashboard[\s\S]*?^  \}/m)?.[0] || '';
+  assert.doesNotMatch(loadDashboardFn, /setLoading\(true\)/);
+  assert.doesNotMatch(loadDashboardFn, /setLoading\(false\)/);
+});
+
+test('loadDashboard loads summary, recent, and integrations independently', () => {
+  const loadDashboardFn = app.match(/async function loadDashboard[\s\S]*?^  \}/m)?.[0] || '';
+  assert.match(loadDashboardFn, /await api\(endpoint\)/);
+  assert.match(loadDashboardFn, /await api\('\/api\/transactions\/history/);
+  assert.match(loadDashboardFn, /await api\('\/api\/dashboard\/integrations/);
+  assert.match(loadDashboardFn, /renderSummary/);
+  assert.match(loadDashboardFn, /renderRecent/);
+  assert.match(loadDashboardFn, /renderIntegrationDashboard/);
+});
+
+test('loadDashboard handles errors per block without blocking others', () => {
+  const loadDashboardFn = app.match(/async function loadDashboard[\s\S]*?^  \}/m)?.[0] || '';
+  assert.match(loadDashboardFn, /catch\s*\(error\)\s*\{[\s\S]*?summaryEl\.textContent/);
+  assert.match(loadDashboardFn, /catch\s*\(error\)\s*\{[\s\S]*?recentEl\.replaceChildren/);
+});
+
+test('loadHistory, loadDevices, loadAdmin do not use global setLoading', () => {
+  for (const fnName of ['loadHistory', 'loadDevices', 'loadAdmin', 'showDetails']) {
+    const fn = app.match(new RegExp(`async function ${fnName}[\\s\\S]*?^  \\}`, 'm'))?.[0] || '';
+    assert.doesNotMatch(fn, /setLoading\(true\)/);
+    assert.doesNotMatch(fn, /setLoading\(false\)/);
+  }
+});
+
+test('renderIntegrationDashboard uses replaceChildren to prevent duplicates', () => {
+  const fn = app.match(/function renderIntegrationDashboard\(result\) \{[\s\S]*?panel\.replaceChildren\(\);/)[0];
+  assert.ok(fn.includes('panel.replaceChildren();'));
+  assert.match(fn, /id\s*=\s*['"]integration-dashboard-panel['"]/);
+});
+
+test('dashboard data sources clearly separated: traditional vs integration', () => {
+  assert.match(html, /eyebrow.*REGISTO OPERACIONAL|REGISTO OPERACIONAL.*eyebrow/);
+  assert.match(app, /API \u00b7 OPERA\u00c7\u00d5ES/);
+  assert.match(app, /Operações integradas/);
+  assert.match(html, /REGISTO OPERACIONAL/);
+});
+
+test('navigation between views does not use global loading barrier', () => {
+  const selectViewFn = app.match(/function selectView[\s\S]*?^  \}/m)?.[0] || '';
+  assert.doesNotMatch(selectViewFn, /setLoading/);
+});
+
+test('login, register, session, permissions unchanged', () => {
+  assert.match(app, /loginInFlight/);
+  assert.match(app, /registerInFlight/);
+  assert.match(app, /loadSession/);
+  assert.match(app, /renderAccountState/);
+  assert.match(app, /showAuth/);
+  assert.match(app, /showApp/);
+});
+
+test('dashboard metrics show placeholders, not zeros, when data fails', () => {
+  const loadDashboardFn = app.match(/async function loadDashboard[\s\S]*?^  \}/m)?.[0] || '';
+  assert.doesNotMatch(loadDashboardFn, /metric-total.*=.*0/);
+  assert.doesNotMatch(loadDashboardFn, /metric-completed.*=.*0/);
+  assert.doesNotMatch(loadDashboardFn, /metric-failed.*=.*0/);
+});
+
+test('no Promise.all making all blocks dependent on single request', () => {
+  assert.doesNotMatch(app, /Promise\.all\(/);
+});
