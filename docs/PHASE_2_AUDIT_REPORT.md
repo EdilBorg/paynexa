@@ -4,7 +4,7 @@
 **Branch:** `feature/paynexa-fase-2`  
 **Commit Base:** `f057dc3`  
 **Commit de Referência (Revisão CTO):** `103dc14b108ff55e3363d1194e4bb2af8452c173`  
-**HEAD Actual:** `8fa894fb59a375bb2885610ab72e0f15a6a80a59`
+**HEAD Auditado:** `5140fee24713e749fd1a36f8394ed529841de129`
 
 ---
 
@@ -196,7 +196,7 @@ if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'fun
 
 ### 7.1 Resultados Históricos (Execução Anterior — Commit `efc43e3`)
 
-*Estes resultados pertencem à execução anterior e não validam o commit atual.*
+*Estes resultados pertencem à execução anterior e não validam o commit atual (`5140fee`).*
 
 ```
 ✔ 91 testes passaram
@@ -204,13 +204,13 @@ if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'fun
 ✔ 4 falhas (3 esperadas - emola-api removido; 1 integração PostgreSQL com problema de lease no ambiente de teste)
 ```
 
-### 7.2 Estado dos Testes na Versão Atual (Commit `8fa894f`)
+### 7.2 Estado dos Testes na Versão Atual (Commit `5140fee`)
 
 **Testes da versão atual: PENDENTES.**
 
 A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma. Os testes unitários, de integração e de concorrência não foram executados nesta atualização de documentação.
 
-### 7.2 Cenários Validados
+### 7.3 Cenários Validados Historicamente
 
 | Cenário | Status | Evidência |
 |---------|--------|-----------|
@@ -235,13 +235,21 @@ A validação completa (testes funcionais, de integração e de concorrência) s
 | **Ausência dados operacionais em logs/eventos** | ✅ APROVADO | Auditoria manual de código |
 | **Recuperação falhas sem duplicar** | ✅ APROVADO | `nso1o2-device-flow.test.js:699` |
 
-### 7.3 Testes de Integração PostgreSQL + Redis (Passam)
+### 7.4 Testes de Integração PostgreSQL + Redis (Resultados Históricos)
 
 - `phase2-postgres-redis.integration.test.js`: Fluxo completo N/S → O1 → O2 → PHONE com outbox, backoff, rollback PG
 - Testes de isolamento cross-account
 - Testes de recuperação de lease expirado
 
-### 7.4 Testes Não Executados (Requerem Infraestrutura)
+### 7.5 Testes de Integração PostgreSQL + Redis (Resultados Históricos)
+
+- `phase2-postgres-redis.integration.test.js`: Fluxo completo N/S → O1 → O2 → PHONE com outbox, backoff, rollback PG
+- Testes de isolamento cross-account
+- Testes de recuperação de lease expirado
+
+**Nota:** Estes testes passaram em execuções anteriores (commit `efc43e3`) mas não foram reexecutados no commit `5140fee`.
+
+### 7.6 Testes Não Executados (Requerem Infraestrutura)
 
 | Teste | Razão |
 |-------|-------|
@@ -285,21 +293,44 @@ A validação completa (testes funcionais, de integração e de concorrência) s
 
 ---
 
-## 10. Checklist de Validação Final
+## 11. Checklist de Validação Final
 
-- [x] Testes unitários e de integração passam (91/95 - 4 falhas esperadas/documentadas)
-- [x] Testes de integração PostgreSQL passam
-- [x] Testes de fluxo N/S/O1/O2/PHONE passam
-- [x] Testes de segurança (isolamento, revogação, idempotência) passam
-- [x] Testes de recuperação (lease expiry, outbox retry) passam
+### A. Trabalho Implementado e Documentado
+- [x] Eliminação automática de dados operacionais em COMPLETED/FAILED
+- [x] Limpeza coordenada PostgreSQL (dados + outbox) e Redis (fila de tarefas)
+- [x] Preservação durante retries legítimos (estado RETRYING não dispara limpeza)
+- [x] Segurança de dados - nenhuma exposição em logs, auditoria ou respostas públicas
+- [x] Compatibilidade total com schema existente - zero migrações necessárias
+- [x] Reclamação atómica de intenções de cleanup com lease (`FOR UPDATE SKIP LOCKED` + lease de 5min)
+- [x] Ciclo de vida do worker robusto — recursos partilhados, encerramento seguro, sem race conditions
+- [x] Readiness check completo — valida tabela `integration_operation_cleanup`
+- [x] Exportações públicas restauradas — contrato do módulo `cleanupWorker` preservado
+- [x] Encerramento seguro — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
+- [x] Renovação de lease (heartbeat) para tarefas Android — endpoint `POST /api/device/tasks/:taskId/renew`
+- [x] Origem do PHONE corrigida — PHONE recebido no body da etapa 3 (junto com O2)
+
+### B. Verificações Efectivamente Executadas
 - [x] Nenhum dado operacional em logs/console
 - [x] Nenhum dado operacional em eventos de auditoria
 - [x] Respostas HTTP públicas não expõem operational_data
-- [x] Eliminação automática testada via cenários COMPLETED/FAILED
-- [x] Limpeza outbox validada
+- [x] Eliminação automática confirmada via análise de código (`syncOperationFromDeliveries`)
+- [x] Limpeza outbox validada via análise de código
 - [x] Limpeza Redis validada (in-memory adapter)
 - [x] Compatibilidade com migrações existentes
 - [x] Dashboards funcionais sem dados operacionais
+- [x] Auditoria manual de código confirma ausência de dados operacionais em logs/eventos
+
+### C. Validações Pendentes para a Fase Final
+- [ ] Testes funcionais completos
+- [ ] Testes de integração PostgreSQL
+- [ ] Testes de integração Redis
+- [ ] Testes de concorrência
+- [ ] Testes de expiração e renovação de leases
+- [ ] Testes de recuperação e reentrega de tarefas
+- [ ] Confirmação de conclusão das etapas N/S, O1, O2 e PHONE
+- [ ] Integração real com Android/Automate
+- [ ] Comunicação real com WhatsApp
+- [ ] Testes de ponta a ponta
 
 ---
 
@@ -460,7 +491,34 @@ A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo 
 - `9fb5e4d` — `fix: enforce cleanup claims with lease and safe shutdown`
 - `a8c3182` — `fix: outbox payload initialization for task dispatch`
 - `8fa894f` — `docs: finalize phase 2 android communication protocol`
+- `5140fee` — `docs: correct phase 2 protocol and audit report`
 
 **Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
 
-A Fase 2 está **TECNICAMENTE PREPARADA** para a etapa de validação final. A aprovação final será feita numa revisão CTO independente após execução dos testes completos.
+A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo de vida de dados operacionais e para os bloqueios identificados na revisão CTO:
+
+1. **Eliminação automática e transacional** dos dados operacionais (N, S, O1, O2, telefone) quando a operação atinge COMPLETED ou FAILED
+2. **Limpeza coordenada** entre PostgreSQL (dados + outbox) e Redis (fila de tarefas)
+3. **Preservação durante retries legítimos** (estado RETRYING não dispara limpeza)
+4. **Segurança de dados** — nenhuma exposição em logs, auditoria ou respostas públicas
+5. **Compatibilidade total** com schema existente — zero migrações necessárias
+6. **Reclamação atómica de intenções de cleanup com lease** — `FOR UPDATE SKIP LOCKED` + lease de 5min impede processamento duplicado e permite recuperação de tarefas abandonadas
+7. **Ciclo de vida do worker robusto** — recursos partilhados, encerramento seguro, sem race conditions
+8. **Readiness check completo** — valida tabela `integration_operation_cleanup`
+9. **Exportações públicas restauradas** — contrato do módulo `cleanupWorker` preservado
+10. **Encerramento seguro** — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
+12. **Origem do PHONE corrigida** — PHONE recebido no body da etapa 3 (junto com O2), não das definições da conta (`user_settings.settings.emola_number` removido na migration 011)
+
+**Testes da versão actual: PENDENTES.** A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma.
+
+**Commits:**
+- `103dc14` — `fix: correct readiness check and cleanup worker lifecycle`
+- `bbd10f4` — `fix: harden cleanup worker lifecycle and atomic claims`
+- `9fb5e4d` — `fix: enforce cleanup claims with lease and safe shutdown`
+- `a8c3182` — `fix: outbox payload initialization for task dispatch`
+- `8fa894f` — `docs: finalize phase 2 android communication protocol`
+- `5140fee` — `docs: correct phase 2 protocol and audit report`
+
+**Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
+
+A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo de vida de dados operacionais e para os bloqueios identificados na revisão CTO. A implementação contempla o fluxo sequencial de tarefas N/S → O1 → O2 → PHONE com confirmação real do Android, limpeza coordenada de dados operacionais, recuperação de leases, e proteções de concorrência. A documentação do protocolo Android/Automate e o relatório de auditoria estão alinhados com a implementação. A integração real com Android/Automate e WhatsApp, bem como a execução completa dos testes funcionais e de integração, permanece reservada para a fase final do projecto. A aprovação final será feita numa revisão CTO independente após execução dos testes completos.
