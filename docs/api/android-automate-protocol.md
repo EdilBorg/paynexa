@@ -72,7 +72,7 @@ Cada operação completa gera 4 tarefas independentes na fila, entregues uma a u
 |---|---|---|
 | `OPERATION_STAGE_N_S` | Etapa 1 (N e S juntos na mesma tarefa) | `{ "N": "<1..500 chars>", "S": "<1..500 chars>" }` |
 | `OPERATION_STAGE_O1` | Etapa 2 (O1 independente) | `{ "O1": "<1..500 chars>" }` |
-| `OPERATION_STAGE_O2` | Etapa 3 (O2 e PHONE juntos) | `{ "O2": "<1..500 chars>", "PHONE": "86XXXXXXX" }` (ou `87XXXXXXX`) |
+| `OPERATION_STAGE_O2` | Etapa 3 (O2) | `{ "O2": "<1..500 chars>" }` |
 | `OPERATION_ACCOUNT_PHONE` | Número configurado após O2 | `{ "phoneNumber": "86XXXXXXX" }` (ou `87XXXXXXX`) |
 
 O Automate deve ler `task.taskType` e fazer dispatch por ramificação (`Switch` / `Expression`) apenas para esses quatro tipos conhecidos.
@@ -165,6 +165,69 @@ Se uma chamada `/received`, `/completed` ou `/failed` falhar por erro de rede (`
    - Significa que o lease expirou no servidor e a tarefa foi recuperada para nova tentativa (com outro `leaseId`) ou marcada como `FAILED`.
    - **Não** forçar conclusão: descartar o `leaseId` antigo e voltar ao ciclo normal de polling em `GET /api/device/tasks/next`.
 4. Se receber `401 Unauthorized`: parar o loop e sinalizar que a credencial do dispositivo foi revogada ou é inválida.
+
+---
+
+## 10. Renovação do Lease (`POST /api/device/tasks/:taskId/renew`)
+
+Quando uma tarefa demora mais tempo que a duração do lease (ex.: processamento demorado no dispositivo), o Android deve renovar o lease periodicamente para evitar que a tarefa seja recuperada e reatribuída a outro dispositivo.
+
+### Pedido
+
+```http
+POST /api/device/tasks/{taskId}/renew
+Authorization: Device <provisioningSecret>
+Content-Type: application/json
+
+{
+  "leaseId": "<task.leaseId>"
+}
+```
+
+### Validações do Servidor
+
+- O dispositivo deve estar autenticado (header `Authorization: Device <secret>`).
+- A tarefa deve pertencer ao dispositivo autenticado (`deviceId` e `ownerId` conferem).
+- A tarefa deve estar no estado `CLAIMED` ou `RECEIVED`.
+- O `leaseId` informado deve corresponder ao lease actual da tarefa.
+- O lease não pode ter expirado (`leaseExpiresAt > now()`).
+
+### Comportamento
+
+- Se válido, o servidor actualiza `leaseExpiresAt = now() + leaseMs` (por defeito 30 segundos) e mantém a tarefa no estado actual (`CLAIMED` ou `RECEIVED`).
+- Não altera `attemptNumber`, não altera a instrução, não altera o estado da tarefa.
+- A renovação não conta como nova tentativa nem avança a tarefa.
+
+### Respostas
+
+- **200 OK** — Lease renovado com sucesso:
+  ```json
+  {
+    "taskId": "uuid",
+    "status": "RECEIVED",
+    "leaseId": "novo-lease-id",
+    "leaseExpiresAt": "2026-12-08T00:00:30.000Z"
+  }
+  ```
+
+- **409 Conflict** — Lease inválido, expirado, ou tarefa em estado terminal:
+  ```json
+  { "error": "Lease da tarefa inválido ou expirado." }
+  ```
+
+- **409 Conflict** — Tarefa em estado terminal (`COMPLETED`, `FAILED`, `AVAILABLE`):
+  ```json
+  { "error": "Tarefa não está num estado que permita renovação do lease." }
+  ```
+
+- **401 Unauthorized** — Dispositivo não autenticado ou revogado.
+- **404 Not Found** — Tarefa não encontrada ou não pertence ao dispositivo.
+
+### Comportamento Recomendado no Automate
+
+- Iniciar renovação periódica (ex.: a cada 10–15 segundos) logo após receber a tarefa e confirmar com `/received`.
+- Parar a renovação quando a tarefa transicionar para `COMPLETED`, `FAILED` ou quando o dispositivo decidir abandonar a tarefa.
+- Se a renovação falhar com `409` (lease expirado), parar tentativas de renovação e voltar ao ciclo normal de polling em `GET /next`.
 
 ---
 

@@ -3,7 +3,8 @@
 **Data:** 2026-12-08  
 **Branch:** `feature/paynexa-fase-2`  
 **Commit Base:** `f057dc3`  
-**Commit de Referência (Revisão CTO):** `103dc14b108ff55e3363d1194e4bb2af8452c173`
+**Commit de Referência (Revisão CTO):** `103dc14b108ff55e3363d1194e4bb2af8452c173`  
+**HEAD Actual:** `9fb5e4dc04134234e9950061a518042e0acfafe7`
 
 ---
 
@@ -447,14 +448,18 @@ A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo 
 7. **Ciclo de vida do worker robusto** — recursos partilhados, encerramento seguro, sem race conditions
 8. **Readiness check completo** — valida tabela `integration_operation_cleanup`
 9. **Exportações públicas restauradas** — contrato do módulo `cleanupWorker` preservado
-9. **Encerramento seguro** — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
+10. **Encerramento seguro** — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
+11. **Renovação de lease (heartbeat) para tarefas Android** — endpoint `POST /api/device/tasks/:taskId/renew` com validação de lease ativo, estados permitidos e rejeição de leases expirados
+12. **Origem do PHONE corrigida** — PHONE recebido no body da etapa 3 (junto com O2), não das definições da conta (`user_settings.settings.emola_number` removido na migration 011)
 
-**Testes da versão atual: PENDENTES.** A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma.
+**Testes da versão actual: PENDENTES.** A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma.
 
 **Commits:**
 - `103dc14` — `fix: correct readiness check and cleanup worker lifecycle`
 - `bbd10f4` — `fix: harden cleanup worker lifecycle and atomic claims`
-- **Novo commit (esta atualização)** — `fix: enforce cleanup claims with lease and safe shutdown`
+- `9fb5e4d` — `fix: enforce cleanup claims with lease and safe shutdown`
+- `a8c3182` — `fix: outbox payload initialization for task dispatch`
+- **Novo commit (esta atualização)** — `fix: implement lease renewal and PHONE origin fix`
 
 **Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
 
