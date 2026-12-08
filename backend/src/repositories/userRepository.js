@@ -107,28 +107,6 @@ function repository(client = pool) {
       const result = await client.query('SELECT settings FROM user_settings WHERE user_id = $1', [userId]);
       return result.rows[0]?.settings || {};
     },
-    async updateEmolaNumber(userId, emolaNumber) {
-      const result = await client.query(
-        `INSERT INTO user_settings (user_id, settings)
-         VALUES ($1, jsonb_build_object('emola_number', $2::text))
-         ON CONFLICT (user_id) DO UPDATE
-           SET settings = user_settings.settings || jsonb_build_object('emola_number', $2::text), updated_at = now()
-         RETURNING settings`,
-        [userId, emolaNumber]
-      );
-      return result.rows[0]?.settings || {};
-    },
-    async clearEmolaNumber(userId) {
-      const result = await client.query(
-        `INSERT INTO user_settings (user_id, settings)
-         VALUES ($1, '{}'::jsonb)
-         ON CONFLICT (user_id) DO UPDATE
-           SET settings = user_settings.settings - 'emola_number', updated_at = now()
-         RETURNING settings`,
-        [userId]
-      );
-      return result.rows[0]?.settings || {};
-    },
     async createApiKey({ userId, keyPrefix, keySalt, keyHash }) {
       const result = await client.query(
         `INSERT INTO api_keys (user_id, key_prefix, key_salt, key_hash)

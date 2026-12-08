@@ -1,10 +1,5 @@
 const ALLOWED_STATUSES = new Set(['PENDING', 'ACTIVE', 'SUSPENDED']);
-const { validateEmolaNumber } = require('../security/validation');
 const { createApiKeyService } = require('../services/apiKeyService');
-
-function publicSettings(settings = {}) {
-  return { emolaNumber: typeof settings.emola_number === 'string' ? settings.emola_number : null };
-}
 
 function controller({ userRepository, auditRepository }) {
   const apiKeyService = createApiKeyService({ userRepository });
@@ -46,31 +41,6 @@ function controller({ userRepository, auditRepository }) {
         return response.status(403).json({ error: 'Não é permitido alterar role ou estado.' });
       }
       return response.status(400).json({ error: 'Nenhuma alteração de perfil disponível nesta etapa.' });
-    },
-    async getOwnSettings(request, response, next) {
-      try {
-        const settings = await userRepository.getSettings(request.user.id);
-        return response.json({ settings: publicSettings(settings) });
-      } catch (error) {
-        return next(error);
-      }
-    },
-    async updateOwnSettings(request, response, next) {
-      try {
-        const emolaNumber = validateEmolaNumber(request.body?.emolaNumber);
-        const settings = await userRepository.updateEmolaNumber(request.user.id, emolaNumber);
-        return response.json({ settings: publicSettings(settings) });
-      } catch (error) {
-        return next(error);
-      }
-    },
-    async deleteOwnEmolaNumber(request, response, next) {
-      try {
-        const settings = await userRepository.clearEmolaNumber(request.user.id);
-        return response.json({ settings: publicSettings(settings) });
-      } catch (error) {
-        return next(error);
-      }
     },
     async getOwnApiKey(request, response, next) {
       try { return response.json({ apiKey: await apiKeyService.status(request.user.id) }); } catch (error) { return next(error); }

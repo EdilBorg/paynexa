@@ -60,7 +60,7 @@ const DELIVERY_STATUS_LABELS = Object.freeze({
   FAILED: 'Com falha'
 });
 
-const STAGE_FIELDS = Object.freeze({ STAGE_1: ['N', 'S'], STAGE_2: ['O1'], STAGE_3: ['O2'] });
+const STAGE_FIELDS = Object.freeze({ STAGE_1: ['N', 'S'], STAGE_2: ['O1'], STAGE_3: ['O2', 'PHONE'] });
 const MAX_OPERATIONAL_VALUE_LENGTH = 500;
 const OUTBOX_RETRY_BASE_MS = 5_000;
 const OUTBOX_RETRY_MAX_MS = 60_000;

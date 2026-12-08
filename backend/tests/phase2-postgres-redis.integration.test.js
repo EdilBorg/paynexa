@@ -60,7 +60,7 @@ test.after(async () => {
   }
 });
 
-async function seedAccount(pool, { email, emolaNumber, deviceRef }) {
+async function seedAccount(pool, { email, deviceRef }) {
   const userRepo = userRepositoryFactory(pool);
   const deviceRepo = deviceRepositoryFactory(pool);
   const user = await userRepo.create({
@@ -71,7 +71,6 @@ async function seedAccount(pool, { email, emolaNumber, deviceRef }) {
     status: 'ACTIVE'
   });
   await userRepo.updateStatus(user.id, 'ACTIVE');
-  if (emolaNumber) await userRepo.updateEmolaNumber(user.id, emolaNumber);
   const { apiKey, keyPrefix, keySalt, keyHash } = createApiKey();
   const apiKeyRow = await userRepo.createApiKey({ userId: user.id, keyPrefix, keySalt, keyHash });
   const deviceSecret = `dev-secret-${crypto.randomUUID()}`;
@@ -111,8 +110,8 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   const integrationOperationRepository = integrationOperationRepositoryFactory(testPool);
   const auditRepository = auditRepositoryFactory(testPool);
 
-  const acc = await seedAccount(testPool, { email: 'pg-flow@example.com', emolaNumber: '861234567', deviceRef: 'pg-dev-1' });
-  const other = await seedAccount(testPool, { email: 'pg-other@example.com', emolaNumber: '879999999', deviceRef: 'pg-dev-2' });
+  const acc = await seedAccount(testPool, { email: 'pg-flow@example.com', deviceRef: 'pg-dev-1' });
+  const other = await seedAccount(testPool, { email: 'pg-other@example.com', deviceRef: 'pg-dev-2' });
 
   const queue = createInMemoryDeviceTaskQueue({ leaseMs: 10_000, retryDelayMs: 10, maxAttempts: 3 });
   let failRedisOnce = false;
@@ -168,7 +167,7 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   // Simulate transient Redis failure on O2 at stage3 time
   failRedisOnce = true;
   await assert.rejects(
-    () => service.stage3({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s3', body: { O2: '00030' } }),
+    () => service.stage3({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s3', body: { O2: '00030', PHONE: '861234567' } }),
     /Redis temporariamente indisponível/
   );
 
@@ -176,7 +175,7 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   const dbOp = await integrationOperationRepository.getForOwner(s1.operation_id, acc.user.id);
   assert.equal(dbOp.status, 'WAITING_DELIVERY');
   assert.equal(dbOp.operational_data_encrypted, null);
-  assert.deepEqual(dbOp.operational_data, { N: '00010', S: '01', O1: '00020', O2: '00030' });
+  assert.deepEqual(dbOp.operational_data, { N: '00010', S: '01', O1: '00020', O2: '00030', PHONE: '861234567' });
 
   const midStatus = await service.status(acc.user, s1.operation_id);
   // O2 delivery status is PENDING (not QUEUED) because enqueue failed and it's in outbox with backoff

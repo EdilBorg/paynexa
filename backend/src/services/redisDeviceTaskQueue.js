@@ -396,9 +396,9 @@ function createRedisDeviceTaskQueue(options = {}) {
 
     async deleteTasksForOperation(operationId, ownerId) {
       let cursor = '0';
-      const prefix = `${prefix}:device-task:`;
+      const taskPrefix = `${prefix}:device-task:`;
       do {
-        const result = await redis.scan(cursor, 'MATCH', `${prefix}*`, 'COUNT', 100);
+        const result = await redis.scan(cursor, 'MATCH', `${taskPrefix}*`, 'COUNT', 100);
         cursor = result[0];
         for (const key of result[1]) {
           const task = await redis.hgetall(key);

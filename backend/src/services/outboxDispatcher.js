@@ -13,11 +13,31 @@ function getPredecessorTaskType(taskType) {
   }
 }
 
+function buildInstructionFromOperationalData(taskType, operationalData) {
+  if (!operationalData || typeof operationalData !== 'object') return null;
+  switch (taskType) {
+    case 'OPERATION_STAGE_N_S':
+      return operationalData.N && operationalData.S ? { N: operationalData.N, S: operationalData.S } : null;
+    case 'OPERATION_STAGE_O1':
+      return operationalData.O1 ? { O1: operationalData.O1 } : null;
+    case 'OPERATION_STAGE_O2':
+      return operationalData.O2 ? { O2: operationalData.O2 } : null;
+    case 'OPERATION_ACCOUNT_PHONE':
+      return operationalData.PHONE ? { phoneNumber: operationalData.PHONE } : null;
+    default:
+      return null;
+  }
+}
+
 async function dispatchOutboxRecord({
   row,
   integrationOperationRepository,
   enqueueTask
 }) {
+  const operation = await integrationOperationRepository.getForOwner(row.operation_id, row.owner_id);
+  const operationalData = operation?.operational_data || {};
+  const instruction = buildInstructionFromOperationalData(row.task_type, operationalData);
+
   const deliveries = typeof integrationOperationRepository.listDeliveriesForOperation === 'function'
     ? await integrationOperationRepository.listDeliveriesForOperation(row.operation_id, row.owner_id)
     : [];
@@ -50,12 +70,12 @@ async function dispatchOutboxRecord({
     }
   }
 
-  if (!row.payload || typeof row.payload !== 'object') {
+  if (!instruction) {
     await integrationOperationRepository.cancelOutboxItem?.({
       outboxId: row.id,
-      reasonMessage: 'OUTBOX_EMPTY_PAYLOAD'
+      reasonMessage: 'OPERATIONAL_DATA_MISSING'
     });
-    return { dispatched: false, reason: 'EMPTY_PAYLOAD' };
+    return { dispatched: false, reason: 'OPERATIONAL_DATA_MISSING' };
   }
 
   await enqueueTask({
@@ -64,7 +84,7 @@ async function dispatchOutboxRecord({
     deviceId: row.device_id,
     operationId: row.operation_id,
     taskType: row.task_type,
-    instruction: row.payload,
+    instruction,
     fromOutbox: true
   });
 

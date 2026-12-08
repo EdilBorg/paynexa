@@ -26,16 +26,16 @@ test('processa as três etapas, preserva zeros e mantém os valores legíveis', 
   assert.equal(first.status, 'WAITING_STAGE_2'); assert.equal('N' in first, false);
   const second = await service.stage2({ user, operationId: first.operation_id, idempotencyKey: 'stage-2', body: { O1: '0000000002' } });
   assert.equal(second.status, 'WAITING_STAGE_3');
-  const third = await service.stage3({ user, operationId: first.operation_id, idempotencyKey: 'stage-3', body: { O2: '0000000003' } });
+  const third = await service.stage3({ user, operationId: first.operation_id, idempotencyKey: 'stage-3', body: { O2: '0000000003', PHONE: '86999999999' } });
   assert.equal(third.status, 'WAITING_DELIVERY'); assert.equal(third.delivery_status, 'QUEUED');
   assert.equal(third.intake.all_received, true);
-  assert.deepEqual((await repo.getForOwner(first.operation_id, user.id)).operational_data, { N: '0000000001', S: '01', O1: '0000000002', O2: '0000000003' });
+  assert.deepEqual((await repo.getForOwner(first.operation_id, user.id)).operational_data, { N: '0000000001', S: '01', O1: '0000000002', O2: '0000000003', PHONE: '86999999999' });
 });
 
 test('isola a operação, rejeita ordem inválida e aplica idempotência', async () => {
   const { service } = fixture(); const owner = { id: 'owner-1' }; const other = { id: 'owner-2' };
   const first = await service.stage1({ user: owner, apiKeyId: 'key-1', idempotencyKey: 'same', body: { N: '1', S: '2' } });
-  await assert.rejects(() => service.stage3({ user: owner, operationId: first.operation_id, idempotencyKey: 'wrong-order', body: { O2: '3' } }), { statusCode: 409 });
+  await assert.rejects(() => service.stage3({ user: owner, operationId: first.operation_id, idempotencyKey: 'wrong-order', body: { O2: '3', PHONE: '86999999999' } }), { statusCode: 409 });
   await assert.rejects(() => service.status(other, first.operation_id), { statusCode: 404 });
   const replay = await service.stage1({ user: owner, apiKeyId: 'key-1', idempotencyKey: 'same', body: { N: '1', S: '2' } }); assert.equal(replay.operation_id, first.operation_id);
   await assert.rejects(() => service.stage1({ user: owner, apiKeyId: 'key-1', idempotencyKey: 'same', body: { N: '9', S: '2' } }), { statusCode: 409 });

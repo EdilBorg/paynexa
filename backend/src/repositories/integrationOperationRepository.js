@@ -105,7 +105,7 @@ function repository(database = pool) {
     return result.rows[0] || null;
   }
 
-  async function insertDeliveryAndOutbox(client, { operationId, ownerId, deviceId, taskType, payload }) {
+  async function insertDeliveryAndOutbox(client, { operationId, ownerId, deviceId, taskType }) {
     const taskId = `${operationId}:${taskType}`;
     const delivery = (await client.query(
       `INSERT INTO integration_operation_deliveries (operation_id, owner_id, device_id, task_id, task_type, status, attempt_count)
@@ -113,12 +113,13 @@ function repository(database = pool) {
        RETURNING *`,
       [operationId, ownerId, deviceId, taskId, taskType]
     )).rows[0];
-    await client.query(
-      `INSERT INTO integration_delivery_outbox (operation_id, delivery_id, owner_id, device_id, task_id, task_type, payload, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'PENDING')`,
-      [operationId, delivery.id, ownerId, deviceId, taskId, taskType, JSON.stringify(payload)]
-    );
-    return delivery;
+    const outbox = (await client.query(
+      `INSERT INTO integration_delivery_outbox (operation_id, delivery_id, owner_id, device_id, task_id, task_type, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'PENDING')
+       RETURNING id`,
+      [operationId, delivery.id, ownerId, deviceId, taskId, taskType]
+    )).rows[0];
+    return { delivery, outboxId: outbox.id };
   }
 
   async function loadDeliveriesTx(client, operationId, ownerId) {
@@ -197,9 +198,10 @@ function repository(database = pool) {
          SET operational_data = NULL,
              operational_data_encrypted = NULL,
              operational_data_fingerprint = NULL,
+             delivery_phone = NULL,
              operational_data_deleted_at = now()
          WHERE id = $1 AND owner_id = $2
-           AND (operational_data IS NOT NULL OR operational_data_encrypted IS NOT NULL)`,
+           AND (operational_data IS NOT NULL OR operational_data_encrypted IS NOT NULL OR delivery_phone IS NOT NULL)`,
         [operation.id, operation.owner_id]
       );
       await client.query(
@@ -209,9 +211,16 @@ function repository(database = pool) {
          WHERE operation_id = $1 AND owner_id = $2`,
         [operation.id, operation.owner_id]
       );
+      await client.query(
+        `INSERT INTO integration_operation_cleanup (operation_id, owner_id, status, attempts, max_attempts, next_attempt_at)
+         VALUES ($1, $2, 'PENDING', 0, 10, now())
+         ON CONFLICT (operation_id, owner_id) DO NOTHING`,
+        [operation.id, operation.owner_id]
+      );
       updatedOperation.operational_data = null;
       updatedOperation.operational_data_encrypted = null;
       updatedOperation.operational_data_fingerprint = null;
+      updatedOperation.delivery_phone = null;
       updatedOperation.operational_data_deleted_at = new Date();
     }
 
@@ -248,8 +257,7 @@ function repository(database = pool) {
             operationId: operation.id,
             ownerId,
             deviceId,
-            taskType: 'OPERATION_STAGE_N_S',
-            payload: data
+            taskType: 'OPERATION_STAGE_N_S'
           });
           const deliveries = await loadDeliveriesTx(client, operation.id, ownerId);
           const syncResult = await syncOperationFromDeliveries(client, operation, deliveries);
@@ -263,7 +271,7 @@ function repository(database = pool) {
       }
     },
 
-    async advanceStage({ ownerId, operationId, stage, expectedStatus, nextStatus, idempotencyKey, data, phoneNumber = null, requestFingerprint }) {
+    async advanceStage({ ownerId, operationId, stage, expectedStatus, nextStatus, idempotencyKey, data, requestFingerprint }) {
       try {
         return runTransaction(async (client) => {
           const existingRequest = await findRequest(client, ownerId, stage, idempotencyKey);
@@ -303,11 +311,10 @@ function repository(database = pool) {
           const operation = (await client.query(
             `UPDATE integration_operations
              SET status = $1,
-                 operational_data = $2::jsonb,
-                 delivery_phone = COALESCE($3, delivery_phone)
-             WHERE id = $4 AND owner_id = $5 AND status = $6
+                 operational_data = $2::jsonb
+             WHERE id = $3 AND owner_id = $4 AND status = $5
              RETURNING *`,
-            [nextStatus, JSON.stringify(data), phoneNumber, operationId, ownerId, expectedStatus]
+            [nextStatus, JSON.stringify(data), operationId, ownerId, expectedStatus]
           )).rows[0];
           if (!operation) throw Object.assign(new Error('A operação mudou de estado. Tente novamente.'), { statusCode: 409 });
 
@@ -332,24 +339,22 @@ function repository(database = pool) {
               operationId,
               ownerId,
               deviceId: operation.device_id,
-              taskType: 'OPERATION_STAGE_O1',
-              payload: { O1: data.O1 }
+              taskType: 'OPERATION_STAGE_O1'
             });
           } else if (stage === 'STAGE_3') {
             await insertDeliveryAndOutbox(client, {
               operationId,
               ownerId,
               deviceId: operation.device_id,
-              taskType: 'OPERATION_STAGE_O2',
-              payload: { O2: data.O2 }
+              taskType: 'OPERATION_STAGE_O2'
             });
+            const phoneNumber = data.PHONE;
             if (phoneNumber) {
               await insertDeliveryAndOutbox(client, {
                 operationId,
                 ownerId,
                 deviceId: operation.device_id,
-                taskType: 'OPERATION_ACCOUNT_PHONE',
-                payload: { phoneNumber }
+                taskType: 'OPERATION_ACCOUNT_PHONE'
               });
             }
           }

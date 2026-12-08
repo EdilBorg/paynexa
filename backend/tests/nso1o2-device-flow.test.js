@@ -138,7 +138,7 @@ function makeFullInMemoryHarness({ clock, leaseMs = 30_000, retryDelayMs = 50, m
       addDeliveryAndOutbox(operation, 'OPERATION_STAGE_N_S', data);
       return { created: operation };
     },
-    async advanceStage({ ownerId, operationId, stage, expectedStatus, nextStatus, idempotencyKey, data, phoneNumber = null, requestFingerprint }) {
+    async advanceStage({ ownerId, operationId, stage, expectedStatus, nextStatus, idempotencyKey, data, requestFingerprint }) {
       const key = `${ownerId}:${stage}:${idempotencyKey}`;
       if (requests.has(key)) {
         const req = requests.get(key);
@@ -166,6 +166,7 @@ function makeFullInMemoryHarness({ clock, leaseMs = 30_000, retryDelayMs = 50, m
         }
       }
 
+      const phoneNumber = data.PHONE;
       operation.status = nextStatus;
       operation.operational_data = data;
       if (phoneNumber) operation.delivery_phone = phoneNumber;
@@ -339,11 +340,17 @@ function makeFullInMemoryHarness({ clock, leaseMs = 30_000, retryDelayMs = 50, m
 }
 
 test('cada campo aceita 500 caracteres e rejeita 501', () => {
-  for (const [stage, field] of [['STAGE_1', 'N'], ['STAGE_1', 'S'], ['STAGE_2', 'O1'], ['STAGE_3', 'O2']]) {
-    const body = stage === 'STAGE_1' ? { N: 'n', S: 's' } : { [field]: 'x'.repeat(500) };
-    body[field] = 'x'.repeat(500);
-    assert.equal(validateStagePayload(stage, body)[field], 'x'.repeat(500));
-    assert.throws(() => validateStagePayload(stage, { ...body, [field]: 'x'.repeat(501) }), /500/);
+  for (const [stage, fields] of [
+    ['STAGE_1', ['N', 'S']],
+    ['STAGE_2', ['O1']],
+    ['STAGE_3', ['O2', 'PHONE']]
+  ]) {
+    const baseBody = stage === 'STAGE_1' ? { N: 'n', S: 's' } : (stage === 'STAGE_2' ? { O1: 'x'.repeat(500) } : { O2: 'x'.repeat(500), PHONE: '86999999999' });
+    for (const field of fields) {
+      const body = { ...baseBody, [field]: 'x'.repeat(500) };
+      assert.equal(validateStagePayload(stage, body)[field], 'x'.repeat(500));
+      assert.throws(() => validateStagePayload(stage, { ...body, [field]: 'x'.repeat(501) }), /500/);
+    }
   }
 });
 
@@ -377,7 +384,7 @@ test('publica N/S juntos, O1 e O2 separadamente e o número somente depois de O2
   await h.integrationOperationService.reconcileOutbox();
 
   // Now submit O2
-  const third = await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val' } });
+  const third = await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val', PHONE: '861234567' } });
   assert.equal(third.status, 'WAITING_DELIVERY');
   // O2 is now queued because O1 is COMPLETED
   assert.equal(third.stages.OPERATION_STAGE_O2.status, 'QUEUED');
@@ -386,7 +393,7 @@ test('publica N/S juntos, O1 e O2 separadamente e o número somente depois de O2
   assert.deepEqual([...h.queue._tasks.values()].map((t) => t.taskType).sort(), ['OPERATION_STAGE_N_S', 'OPERATION_STAGE_O1', 'OPERATION_STAGE_O2'].sort());
 
   // Idempotent replay before O2 completes must not dispatch PHONE or duplicate tasks
-  await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val' } });
+  await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val', PHONE: '861234567' } });
   assert.equal(h.queue._tasks.size, 3);
 
   // Outbox reconciliation while O2 is not COMPLETED must NOT dispatch PHONE
@@ -409,7 +416,7 @@ test('publica N/S juntos, O1 e O2 separadamente e o número somente depois de O2
   assert.notEqual(tNS.taskId, tO1.taskId);
 
   // Idempotent replay after O2 completion does not duplicate tasks
-  await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val' } });
+  await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val', PHONE: '861234567' } });
   assert.equal(h.queue._tasks.size, 4);
 });
 
@@ -458,7 +465,7 @@ test('O2 e PHONE mantêm estados independentes e operação só fica COMPLETED a
     await h.integrationOperationService.reconcileOutbox();
 
     // Stage 3: O2
-    const s3 = await (await fetch(`${baseUrl}/api/integrations/operations/${opId}/stage-3`, { method: 'POST', headers: { ...apiHeaders, 'idempotency-key': 'k3' }, body: JSON.stringify({ O2: '0012' }) })).json();
+    const s3 = await (await fetch(`${baseUrl}/api/integrations/operations/${opId}/stage-3`, { method: 'POST', headers: { ...apiHeaders, 'idempotency-key': 'k3' }, body: JSON.stringify({ O2: '0012', PHONE: '871112233' }) })).json();
 
     assert.equal(s3.status, 'WAITING_DELIVERY');
     assert.equal(s3.intake.all_received, true);
@@ -516,7 +523,7 @@ test('falha de PHONE não apaga conclusão de O2 e falha definitiva de O2 impede
   await h1.integrationOperationService.reconcileOutbox();
 
   // Submit O2
-  await h1.integrationOperationService.stage3({ user: owner, operationId: s1.operation_id, idempotencyKey: 'a3', body: { O2: '4' } });
+  await h1.integrationOperationService.stage3({ user: owner, operationId: s1.operation_id, idempotencyKey: 'a3', body: { O2: '4', PHONE: '861112233' } });
 
   // Complete O2
   const tO2 = await h1.deviceTaskService.next(dev);
@@ -559,7 +566,7 @@ test('falha de PHONE não apaga conclusão de O2 e falha definitiva de O2 impede
   await h2.integrationOperationService.reconcileOutbox();
 
   // Submit O2
-  await h2.integrationOperationService.stage3({ user: owner, operationId: op2.operation_id, idempotencyKey: 'b3', body: { O2: '4' } });
+  await h2.integrationOperationService.stage3({ user: owner, operationId: op2.operation_id, idempotencyKey: 'b3', body: { O2: '4', PHONE: '871112233' } });
 
   // Fail O2 definitively
   const o2_2 = await h2.deviceTaskService.next(dev);
@@ -645,7 +652,7 @@ test('segurança: API Key inválida/revogada, dispositivo revogado, isolamento e
     await fetch(`${baseUrl}/api/integrations/operations/${s1.operation_id}/stage-3`, {
       method: 'POST',
       headers: { authorization: `Bearer ${acc1.apiKey}`, 'idempotency-key': 's5', 'content-type': 'application/json' },
-      body: JSON.stringify({ O2: '4' })
+      body: JSON.stringify({ O2: '4', PHONE: '861111111' })
     });
 
     // Complete O2 to unlock PHONE
@@ -733,7 +740,7 @@ test('falha entre gravação e encaminhamento recupera via Outbox sem duplicaç�
   };
 
   // Submit stage 3 - this should fail because O2 enqueue fails
-  await assert.rejects(() => h.integrationOperationService.stage3({ user: owner, operationId: s1.operation_id, idempotencyKey: 'r3', body: { O2: '4' } }), /redis down/);
+  await assert.rejects(() => h.integrationOperationService.stage3({ user: owner, operationId: s1.operation_id, idempotencyKey: 'r3', body: { O2: '4', PHONE: '861234567' } }), /redis down/);
 
   // O2 and PHONE are still PENDING in outbox with progressive backoff (NOT retryDelayMs=0 and NOT marked FAILED)
   const midStatus = await h.integrationOperationService.status(owner, s1.operation_id);

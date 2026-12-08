@@ -92,6 +92,32 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
     return outcome.dispatched;
   }
 
+  async function dispatchInitialTasks(operationId, ownerId, tasks) {
+    if (!deviceTaskService) return;
+    for (const item of tasks) {
+      try {
+        await deviceTaskService.enqueue(item);
+        await integrationOperationRepository.markOutboxDispatched({
+          outboxId: item.outboxId,
+          operationId: item.operationId,
+          ownerId: item.ownerId,
+          deviceId: item.deviceId,
+          taskId: item.taskId,
+          taskType: item.taskType
+        });
+      } catch (error) {
+        await integrationOperationRepository.markOutboxFailed?.({
+          outboxId: item.outboxId,
+          errorMessage: error?.message || 'INITIAL_DISPATCH_FAILED',
+          retryDelayMs: 5000
+        }).catch(() => undefined);
+        throw Object.assign(new Error(error.message || 'Fila de entrega temporariamente indisponível; operação guardada para recuperação.'), {
+          statusCode: error.statusCode || 503
+        });
+      }
+    }
+  }
+
   async function dispatchPendingForOperation(operationId, ownerId, fallbackTasks = []) {
     if (!deviceTaskService) return;
     if (typeof integrationOperationRepository.listPendingOutboxForOperation === 'function') {
@@ -159,10 +185,9 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
 
     let phoneNumber = null;
     if (stage === 'STAGE_3') {
-      const settings = current.delivery_phone ? null : await userRepository?.getSettings?.(user.id);
-      phoneNumber = current.delivery_phone || settings?.emola_number;
+      phoneNumber = data.PHONE;
       if (typeof phoneNumber !== 'string' || phoneNumber.length === 0) {
-        throw operationError('A conta não tem número de telemóvel configurado.', 409);
+        throw operationError('Número de telefone é obrigatório na etapa 3.', 409);
       }
     }
 
@@ -180,7 +205,6 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
       nextStatus: definition.next,
       idempotencyKey,
       data: merged,
-      phoneNumber,
       requestFingerprint
     });
 

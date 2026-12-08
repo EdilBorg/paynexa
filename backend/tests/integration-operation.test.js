@@ -2,10 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validateStagePayload, STAGE_STATES, assertStageTransition } = require('../src/domain/integrationOperationContracts');
 
-test('valida N, S, O1 e O2 como strings de 1 a 500 caracteres preservando zeros', () => {
+test('valida N, S, O1, O2 e PHONE como strings de 1 a 500 caracteres preservando zeros', () => {
   assert.deepEqual(validateStagePayload('STAGE_1', { N: '0000000001', S: '01' }), { N: '0000000001', S: '01' });
   assert.deepEqual(validateStagePayload('STAGE_2', { O1: '0000000010' }), { O1: '0000000010' });
-  assert.deepEqual(validateStagePayload('STAGE_3', { O2: '0000000011' }), { O2: '0000000011' });
+  assert.deepEqual(validateStagePayload('STAGE_3', { O2: '0000000011', PHONE: '86999999999' }), { O2: '0000000011', PHONE: '86999999999' });
 });
 
 test('rejeita campos adicionais e valores fora do contrato', () => {

@@ -147,6 +147,7 @@ test('integrationOperationRepository valida filtros de consulta e sincroniza del
     }
     if (sql.startsWith('UPDATE integration_operations')) return { rows: [{ id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_DELIVERY', delivery_stage: 'OPERATION_STAGE_O1', delivery_status: 'QUEUED' }] };
     if (sql.startsWith('INSERT INTO integration_operation_deliveries')) return { rows: [{ id: 'del-new' }] };
+    if (sql.startsWith('INSERT INTO integration_delivery_outbox')) return { rows: [{ id: 'outbox-new' }] };
     return { rows: [] };
   });
 
@@ -243,6 +244,7 @@ test('integrationOperationRepository.createStage1 persiste operação, entrega N
       return { rows: [{ id: 'op-created-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_STAGE_2', delivery_stage: 'OPERATION_STAGE_N_S', delivery_status: 'PENDING' }] };
     }
     if (sql.startsWith('INSERT INTO integration_operation_deliveries')) return { rows: [{ id: 'del-ns-1' }] };
+    if (sql.startsWith('INSERT INTO integration_delivery_outbox')) return { rows: [{ id: 'outbox-ns-1' }] };
     if (sql.includes('FROM integration_operation_deliveries')) {
       return { rows: [{ id: 'del-ns-1', task_id: 'op-created-1:OPERATION_STAGE_N_S', task_type: 'OPERATION_STAGE_N_S', status: 'PENDING', attempt_count: 0 }] };
     }
@@ -272,8 +274,8 @@ test('integrationOperationRepository.createStage1 persiste operação, entrega N
   const failPool = createMockPool((sql) => {
     if (sql.includes('FROM integration_operation_requests')) return { rows: [] };
     if (sql.startsWith('INSERT INTO integration_operations')) return { rows: [{ id: 'op-fail-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_STAGE_2' }] };
-    if (sql.startsWith('INSERT INTO integration_delivery_outbox')) throw new Error('outbox write failed');
     if (sql.startsWith('INSERT INTO integration_operation_deliveries')) return { rows: [{ id: 'del-fail-1' }] };
+    if (sql.startsWith('INSERT INTO integration_delivery_outbox')) throw new Error('outbox write failed');
     return { rows: [] };
   });
 
@@ -379,7 +381,7 @@ test('dispatchPendingForOperation e deviceTaskService.completed usam backoff pro
       return { created: { id: 'op-1', owner_id: ownerId, device_id: deviceId, status: 'WAITING_STAGE_2', operational_data: data } };
     },
     async getForOwner(id, ownerId) {
-      return { id, owner_id: ownerId, device_id: 'dev-1', status: 'WAITING_STAGE_2' };
+      return { id, owner_id: ownerId, device_id: 'dev-1', status: 'WAITING_STAGE_2', operational_data: { N: '1', S: '2' } };
     },
     async listDeliveriesForOperation() {
       return [{ id: 'del-ns', task_id: 'op-1:OPERATION_STAGE_N_S', task_type: 'OPERATION_STAGE_N_S', status: 'PENDING' }];
@@ -428,9 +430,9 @@ test('dispatchPendingForOperation e deviceTaskService.completed usam backoff pro
     queue: guardedQueue,
     deviceRepository: { async findForOwner(id, ownerId) { return { id, owner_id: ownerId, status: 'ACTIVE' }; } },
     transactionRepository: { async findForUser() { return null; } },
-    integrationOperationRepository: {
-      async getForOwner(id, ownerId) { return { id, owner_id: ownerId, status: 'WAITING_DELIVERY' }; },
-      async listDeliveriesForOperation() {
+      integrationOperationRepository: {
+        async getForOwner(id, ownerId) { return { id, owner_id: ownerId, status: 'WAITING_DELIVERY', operational_data: { N: '1', S: '2', O1: '3', O2: '4', PHONE: '861234567' } }; },
+        async listDeliveriesForOperation() {
         return [
           { id: 'd-o2', task_id: 'op-2:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: o2Completed ? 'COMPLETED' : 'RECEIVED' },
           { id: 'd-ph', task_id: 'op-2:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', status: phoneDispatched ? 'QUEUED' : 'PENDING' }
@@ -465,6 +467,7 @@ test('dispatchPendingForOperation e deviceTaskService.completed usam backoff pro
   // Subsequent outbox reconciliation dispatches PHONE without duplicating O2
   const opService = createIntegrationOperationService({
     integrationOperationRepository: {
+      async getForOwner(id, ownerId) { return { id, owner_id: ownerId, status: 'WAITING_DELIVERY', operational_data: { N: '1', S: '2', O1: '3', O2: '4', PHONE: '861234567' } }; },
       async listDeliveriesForOperation() {
         return [
           { id: 'd-o2', task_id: 'op-2:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: 'COMPLETED' },
