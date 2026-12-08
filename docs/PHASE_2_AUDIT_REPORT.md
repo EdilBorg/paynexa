@@ -1,22 +1,25 @@
 # PAYNEXA — Relatório de Auditoria da Fase 2
 
-**Data:** 2026-12-08  
+**Data da revisão documental:** 2026-12-08  
 **Branch:** `feature/paynexa-fase-2`  
-**Commit Base:** `f057dc3`  
-**Commit de Referência (Revisão CTO):** `103dc14b108ff55e3363d1194e4bb2af8452c173`  
-**HEAD Auditado:** `5140fee24713e749fd1a36f8394ed529841de129`
+**Commit de implementação auditado (última correção funcional):** `9fb5e4dc04134234e9950061a518042e0acfafe7`  
+**HEAD documental anterior a esta revisão:** `463611dc58aa2101510e5f57e4e0786ec0e483b7`  
+**Nota:** Este documento analisa a implementação presente na branch. O SHA deste próprio commit documental não é listado como evidência de testes; a lista de commits abaixo regista apenas commits anteriores a esta versão do relatório, salvo indicação em contrário após publicação.
 
 ---
 
 ## 1. Resumo Executivo
 
-A auditoria da Fase 2 identificou que o ciclo de vida dos dados operacionais (N, S, O1, O2, número de telefone) não estava sendo gerenciado corretamente. Os dados persistiam permanentemente no PostgreSQL mesmo após as operações atingirem estados terminais (COMPLETED/FAILED), violando o requisito de eliminação automática.
+A auditoria da Fase 2 identificou que o ciclo de vida dos dados operacionais (N, S, O1, O2, número de telefone) não estava a ser gerido correctamente. Os dados persistiam permanentemente no PostgreSQL mesmo após as operações atingirem estados terminais (COMPLETED/FAILED), violando o requisito de eliminação automática.
 
-**Principais correções implementadas:**
+**Principais correcções implementadas no código:**
 - Eliminação automática de `operational_data`, `operational_data_encrypted`, `operational_data_fingerprint` quando a operação atinge COMPLETED ou FAILED
 - Limpeza automática de payloads da tabela `integration_delivery_outbox` em estados terminais
 - Limpeza automática de tarefas na fila Redis quando a operação termina
-- Verificação de que nenhum dado operacional sensível é exposto em logs, eventos de auditoria ou respostas HTTP
+- Verificação, por análise de código, de que nenhum dado operacional sensível é exposto em logs, eventos de auditoria ou respostas HTTP
+- Sequência obrigatória N/S → O1 → O2 → PHONE, renovação de lease e origem correcta do PHONE (body da etapa 3)
+
+A integração real com Android/Automate e a comunicação real com WhatsApp **não foram demonstradas**. Os testes completos da versão final continuam **pendentes**.
 
 ---
 
@@ -24,20 +27,20 @@ A auditoria da Fase 2 identificou que o ciclo de vida dos dados operacionais (N,
 
 ### 2.1 Persistência Indevida de Dados Operacionais (CRÍTICO)
 
-**Localização:** `backend/src/repositories/integrationOperationRepository.js` - função `syncOperationFromDeliveries`
+**Localização:** `backend/src/repositories/integrationOperationRepository.js` — função `syncOperationFromDeliveries`
 
-**Problema:** Quando uma operação atingia estado COMPLETED (todas as 4 entregues concluídas) ou FAILED (qualquer entrega falhou definitivamente), os dados operacionais (N, S, O1, O2, telefone) permaneciam armazenados nas colunas:
+**Problema:** Quando uma operação atingia estado COMPLETED (todas as 4 entregas concluídas) ou FAILED (qualquer entrega falhou definitivamente), os dados operacionais (N, S, O1, O2, telefone) permaneciam armazenados nas colunas:
 - `integration_operations.operational_data` (JSONB)
 - `integration_operations.operational_data_encrypted` (BYTEA)
 - `integration_operations.operational_data_fingerprint` (BYTEA)
 
-**Causa:** A função `syncOperationFromDeliveries` atualizava o status da operação mas não implementava a limpeza dos dados operacionais.
+**Causa:** A função `syncOperationFromDeliveries` actualizava o status da operação mas não implementava a limpeza dos dados operacionais.
 
 **Impacto:** Violação do princípio de minimização de dados; exposição desnecessária em caso de vazamento; não conformidade com requisitos de eliminação automática.
 
 ### 2.2 Payloads da Outbox Não Limpos (ALTO)
 
-**Localização:** `backend/src/repositories/integrationOperationRepository.js` - tabela `integration_delivery_outbox`
+**Localização:** `backend/src/repositories/integrationOperationRepository.js` — tabela `integration_delivery_outbox`
 
 **Problema:** Payloads na tabela `integration_delivery_outbox` (coluna `payload` JSONB) não eram limpos quando a operação terminava.
 
@@ -49,39 +52,39 @@ A auditoria da Fase 2 identificou que o ciclo de vida dos dados operacionais (N,
 
 **Localização:** `backend/src/services/redisDeviceTaskQueue.js` e `backend/src/services/inMemoryDeviceTaskQueue.js`
 
-**Problema:** Quando uma operação atingia estado terminal, tarefas relacionadas permaneciam na fila Redis com seus payloads (instruções contendo N, S, O1, O2, telefone).
+**Problema:** Quando uma operação atingia estado terminal, tarefas relacionadas permaneciam na fila Redis com os seus payloads (instruções contendo N, S, O1, O2, telefone).
 
 **Causa:** Não existia mecanismo para limpar tarefas da fila por `operationId`.
 
-**Impacto:** Vazamento de memória no Redis; tarefas órfãs poderiam ser processadas incorretamente; dados sensíveis expostos no Redis.
+**Impacto:** Vazamento de memória no Redis; tarefas órfãs poderiam ser processadas incorrectamente; dados sensíveis expostos no Redis.
 
 ### 2.4 Eliminação Manual Apenas via Endpoint DELETE (MÉDIO)
 
-**Localização:** `backend/src/services/integrationOperationService.js` - função `deleteData`
+**Localização:** `backend/src/services/integrationOperationService.js` — função `deleteData`
 
 **Problema:** A eliminação de dados operacionais só ocorria via chamada manual ao endpoint `DELETE /api/integrations/operations/:operationId/data`.
 
 **Causa:** Ausência de trigger automático na transição de estado.
 
-**Impacto:** Dependência de ação manual; risco de esquecimento; não atende ao requisito de eliminação automática.
+**Impacto:** Dependência de acção manual; risco de esquecimento; não atende ao requisito de eliminação automática.
 
 ---
 
 ## 3. Causas Raiz
 
-1. **Arquitetura de sincronização incompleta:** A função `syncOperationFromDeliveries` era responsável por sincronizar o estado da operação baseado nas entregas, mas não incluía ações de ciclo de vida (cleanup) nas transições terminais.
+1. **Arquitectura de sincronização incompleta:** A função `syncOperationFromDeliveries` era responsável por sincronizar o estado da operação com base nas entregas, mas não incluía acções de ciclo de vida (cleanup) nas transições terminais.
 
 2. **Separação de responsabilidades inadequada:** A limpeza de PostgreSQL (repository), Redis (queue) e coordenação (service) não estava integrada no fluxo de transição de estado.
 
-3. **Falta de hook de ciclo de vida:** Não existia um padrão de "callback" ou evento disparado quando a operação atingia estado terminal para coordenar limpeza entre camadas.
+3. **Falta de gancho de ciclo de vida:** Não existia um padrão de callback ou evento disparado quando a operação atingia estado terminal para coordenar limpeza entre camadas.
 
 ---
 
-## 4. Correções Implementadas
+## 4. Correcções Implementadas
 
 ### 4.1 Eliminação Automática no PostgreSQL (Repository)
 
-**Arquivo:** `backend/src/repositories/integrationOperationRepository.js`
+**Ficheiro:** `backend/src/repositories/integrationOperationRepository.js`
 
 **Alterações na função `syncOperationFromDeliveries`:**
 ```javascript
@@ -118,7 +121,7 @@ if (reachedTerminal) {
 
 **Retorno alterado:** De `updatedOperation` para `{ operation: updatedOperation, reachedTerminal }` para permitir coordenação com camadas superiores.
 
-**Callers atualizados:**
+**Callers actualizados:**
 - `createStage1` → retorna `{ created, reachedTerminal }`
 - `advanceStage` → retorna `{ created, reachedTerminal }`
 - `markOutboxDispatched` → retorna `{ operation, deliveries, reachedTerminal }`
@@ -126,14 +129,14 @@ if (reachedTerminal) {
 
 ### 4.2 Limpeza da Fila Redis (Queue Adapters)
 
-**Arquivo:** `backend/src/services/redisDeviceTaskQueue.js`
+**Ficheiro:** `backend/src/services/redisDeviceTaskQueue.js`
 
 **Novo método `deleteTasksForOperation(operationId, ownerId)`:**
-- Escaneia todas as chaves `paynexa:device-task:*`
+- Escaneia chaves `paynexa:device-task:*`
 - Identifica tarefas pertencentes à operação/owner
-- Remove hash da tarefa, entradas em sorted sets (available, lease)
+- Remove hash da tarefa e entradas em sorted sets (available, lease)
 
-**Arquivo:** `backend/src/services/inMemoryDeviceTaskQueue.js`
+**Ficheiro:** `backend/src/services/inMemoryDeviceTaskQueue.js`
 
 **Novo método `deleteTasksForOperation(operationId, ownerId)`:**
 - Itera mapa interno `tasks`
@@ -141,16 +144,16 @@ if (reachedTerminal) {
 
 ### 4.3 Coordenação no Device Task Service
 
-**Arquivo:** `backend/src/services/deviceTaskService.js`
+**Ficheiro:** `backend/src/services/deviceTaskService.js`
 
 **Alterações:**
-1. Função `mark()` agora retorna o resultado de `recordDeliveryTransition` (inclui `reachedTerminal`)
+1. Função `mark()` retorna o resultado de `recordDeliveryTransition` (inclui `reachedTerminal`)
 2. `completed()` e `failed()` verificam `markResult?.reachedTerminal` e chamam `queue.deleteTasksForOperation()`
 3. Novo método público `cleanupOperationQueue(operationId, ownerId)` para uso pelo integrationOperationService
 
 ### 4.4 Coordenação no Integration Operation Service
 
-**Arquivo:** `backend/src/services/integrationOperationService.js`
+**Ficheiro:** `backend/src/services/integrationOperationService.js`
 
 **Alteração na função `deleteData()`:**
 ```javascript
@@ -162,106 +165,134 @@ if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'fun
 
 ### 4.5 Verificação de Segurança de Dados
 
-**Auditado e confirmado:**
-- ✅ Nenhum `console.log/error/warn` expõe N, S, O1, O2, telefone
-- ✅ Eventos de auditoria (`audit_logs`, `integration_operation_events`) não contêm dados operacionais
-- ✅ Respostas HTTP públicas (`publicResponse`) não incluem `operational_data`
-- ✅ Mensagens de erro não expõem valores sensíveis
-- ✅ Endpoint `/operational-data` protegido por autenticação e autorização de ownership
+**Auditado por análise de código (execução funcional completa pendente):**
+- Nenhum `console.log/error/warn` identificado a expor N, S, O1, O2, telefone
+- Eventos de auditoria (`audit_logs`, `integration_operation_events`) não contêm dados operacionais no código inspeccionado
+- Respostas HTTP públicas (`publicResponse`) não incluem `operational_data`
+- Mensagens de erro não expõem valores sensíveis no código inspeccionado
+- Endpoint `/operational-data` protegido por autenticação e autorização de ownership
+
+### 4.6 Sequência, Lease e Origem do PHONE
+
+- Sequência obrigatória N/S → O1 → O2 → PHONE reforçada no repositório, outbox e dispatcher
+- Endpoint de renovação de lease: `POST /api/device/tasks/:taskId/renew`
+- PHONE recebido no body da etapa 3 (junto com O2), não a partir de `user_settings`
+
+Estas alterações estão documentadas em `docs/api/android-automate-protocol.md`. O protocolo deixa explícito que **não existe neste repositório um fluxo real do Automate nem automação real do WhatsApp testada em dispositivo**.
 
 ---
 
-## 5. Arquivos Modificados
+## 5. Ficheiros Modificados (Implementação)
 
-| Arquivo | Tipo de Alteração |
+| Ficheiro | Tipo de Alteração |
 |---------|-------------------|
 | `backend/src/repositories/integrationOperationRepository.js` | Core: eliminação automática PG, retorno `reachedTerminal` |
 | `backend/src/services/redisDeviceTaskQueue.js` | Novo método `deleteTasksForOperation` |
 | `backend/src/services/inMemoryDeviceTaskQueue.js` | Novo método `deleteTasksForOperation` |
 | `backend/src/services/deviceTaskService.js` | Coordenação limpeza Redis, novo `cleanupOperationQueue` |
-| `backend/src/services/integrationOperationService.js` | Limpeza Redis no `deleteData` manual |
+| `backend/src/services/integrationOperationService.js` | Limpeza Redis no `deleteData` manual; origem PHONE |
+| `backend/src/workers/cleanupWorker.js` | Reclamações atómicas com lease, ciclo de vida e exportações |
+| `backend/src/workers/outboxDispatcher.js` / rotas device | Despacho sequencial e renovação de lease |
+| `docs/api/android-automate-protocol.md` | Contrato HTTP e limitações da integração real |
 
 ---
 
 ## 6. Migrações de Banco de Dados
 
-**Nenhuma migração nova necessária.** As correções utilizam colunas e tabelas existentes:
-- `integration_operations.operational_data_deleted_at` (já existe desde migração 007)
-- `integration_delivery_outbox.payload` (já existe desde migração 009)
-- Tabelas de entregas e outbox já possuem índices e constraints adequados
+**Nenhuma migração nova foi introduzida pelas correcções de limpeza automática.** As correcções utilizam colunas e tabelas existentes:
+- `integration_operations.operational_data_deleted_at`
+- `integration_delivery_outbox.payload`
+- Tabelas de entregas, outbox e `integration_operation_cleanup`
+
+Migrações anteriores da Fase 2 (incluindo remoção de dependência de `emola_number`) fazem parte do histórico da branch, mas não são objecto desta revisão documental.
 
 ---
 
-## 7. Testes Executados
+## 7. Testes
 
-### 7.1 Resultados Históricos (Execução Anterior — Commit `efc43e3`)
+### 7.1 Resultados Históricos (Commit `efc43e3`)
 
-*Estes resultados pertencem à execução anterior e não validam o commit atual (`5140fee`).*
+*Estes resultados pertencem a uma execução anterior e **não validam** a versão actual da branch.*
 
 ```
-✔ 91 testes passaram
-✔ 13 testes pulados (requerem Redis/PostgreSQL real)
-✔ 4 falhas (3 esperadas - emola-api removido; 1 integração PostgreSQL com problema de lease no ambiente de teste)
+91 testes passaram
+13 testes ignorados (requerem Redis/PostgreSQL real)
+4 falhas (3 esperadas — API e-Mola removida; 1 integração PostgreSQL com problema de lease no ambiente de teste)
 ```
 
-### 7.2 Estado dos Testes na Versão Atual (Commit `5140fee`)
+Não transformar estes números em aprovação dos commits posteriores (`9fb5e4d`, commits documentais, ou HEAD actual).
 
-**Testes da versão atual: PENDENTES.**
+### 7.2 Estado dos Testes na Versão Actual
 
-A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma. Os testes unitários, de integração e de concorrência não foram executados nesta atualização de documentação.
+**Testes da versão actual: PENDENTES.**
 
-### 7.3 Cenários Validados Historicamente
+Nesta actualização documental **não** foram reexecutados testes unitários, de integração nem de concorrência. A validação integral (PostgreSQL real, Redis real, concorrência, leases, recuperação, fluxo completo e ponta a ponta) está reservada para a fase final.
 
-| Cenário | Status | Evidência |
-|---------|--------|-----------|
-| Receção correta de N/S | ✅ APROVADO | `nso1o2-device-flow.test.js:350` |
-| Bloqueio de O1 antes de N/S | ✅ APROVADO | `nso1o2-device-flow.test.js:358` |
-| Bloqueio de O2 antes de O1 | ✅ APROVADO | `nso1o2-device-flow.test.js:372` |
-| Bloqueio de PHONE antes de O2 | ✅ APROVADO | `nso1o2-device-flow.test.js:392` |
-| Conclusão correta de todas etapas | ✅ APROVADO | `nso1o2-device-flow.test.js:416` |
-| Falha temporária e retry | ✅ APROVADO | `nso1o2-device-flow.test.js:699` |
-| Falha definitiva | ✅ APROVADO | `nso1o2-device-flow.test.js:495` |
-| Recuperação após expiração de lease | ✅ APROVADO | `nso1o2-device-flow.test.js:699` |
-| Idempotência | ✅ APROVADO | `nso1o2-device-flow.test.js:388` |
-| Rejeição duplicados com dados diferentes | ✅ APROVADO | `integration-operation.test.js:11` |
-| Isolamento entre comerciantes | ✅ APROVADO | `nso1o2-device-flow.test.js:579` |
-| Rejeição dispositivos revogados | ✅ APROVADO | `nso1o2-device-flow.test.js:681` |
-| **Eliminação automática após sucesso** | ✅ APROVADO | `syncOperationFromDeliveries` + testes integração |
-| **Eliminação automática após falha definitiva** | ✅ APROVADO | `syncOperationFromDeliveries` + testes integração |
-| **Preservação durante retries legítimos** | ✅ APROVADO | `nso1o2-device-flow.test.js:699` (RETRYING não limpa) |
-| **Eliminação payloads outbox** | ✅ APROVADO | `syncOperationFromDeliveries` atualiza outbox |
-| **Impossibilidade recuperar dados eliminados** | ✅ APROVADO | Dados NULL no PG, tarefas removidas Redis |
-| **Consistência PG ↔ Redis** | ✅ APROVADO | Testes integração PG + Redis real |
-| **Ausência dados operacionais em logs/eventos** | ✅ APROVADO | Auditoria manual de código |
-| **Recuperação falhas sem duplicar** | ✅ APROVADO | `nso1o2-device-flow.test.js:699` |
+### 7.3 Cenários — Evidência e Estado
 
-### 7.4 Testes de Integração PostgreSQL + Redis (Resultados Históricos)
+| Cenário | Tipo de evidência | Commit de referência | Estado |
+|---------|-------------------|----------------------|--------|
+| Recepção correcta de N/S | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Bloqueio de O1 antes de N/S | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Bloqueio de O2 antes de O1 | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Bloqueio de PHONE antes de O2 | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Conclusão correcta de todas as etapas | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Falha temporária e retry | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Falha definitiva | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Recuperação após expiração de lease | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Idempotência | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Rejeição de duplicados com dados diferentes | Teste unitário | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Isolamento entre comerciantes | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Rejeição de dispositivos revogados | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Eliminação automática após sucesso | Análise de código + histórico | `efc43e3` / código actual | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
+| Eliminação automática após falha definitiva | Análise de código + histórico | `efc43e3` / código actual | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
+| Preservação durante retries legítimos | Análise de código + histórico | `efc43e3` / código actual | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
+| Eliminação de payloads da outbox | Análise de código | Código actual | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
+| Impossibilidade de recuperar dados eliminados | Análise de código | Código actual | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
+| Consistência PostgreSQL ↔ Redis | Integração histórica | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Ausência de dados operacionais em logs/eventos | Análise manual de código | Código actual | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
+| Recuperação de falhas sem duplicar | Teste unitário / fluxo device | `efc43e3` (histórico) | VALIDADO HISTORICAMENTE — NÃO REEXECUTADO NESTA VERSÃO |
+| Renovação de lease (`/renew`) | Análise de código + docs | `9fb5e4d` | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
+| Origem do PHONE no body da etapa 3 | Análise de código + docs | `9fb5e4d` | ANALISADO NO CÓDIGO — EXECUÇÃO FUNCIONAL PENDENTE |
 
-- `phase2-postgres-redis.integration.test.js`: Fluxo completo N/S → O1 → O2 → PHONE com outbox, backoff, rollback PG
-- Testes de isolamento cross-account
-- Testes de recuperação de lease expirado
+### 7.4 Integração PostgreSQL + Redis
 
-### 7.5 Testes de Integração PostgreSQL + Redis (Resultados Históricos)
+#### A. Resultados históricos
 
-- `phase2-postgres-redis.integration.test.js`: Fluxo completo N/S → O1 → O2 → PHONE com outbox, backoff, rollback PG
-- Testes de isolamento cross-account
-- Testes de recuperação de lease expirado
+- Ficheiro de referência: `phase2-postgres-redis.integration.test.js`
+- Cenários reportados em execuções anteriores: fluxo N/S → O1 → O2 → PHONE, outbox, backoff, isolamento entre contas, recuperação de lease
+- Commit de referência dos resultados históricos: `efc43e3`
+- Limitações conhecidas na altura: parte dos testes de infraestrutura era ignorada sem Redis/PostgreSQL reais; existiu pelo menos uma falha de integração PostgreSQL ligada a lease no ambiente de teste
 
-**Nota:** Estes testes passaram em execuções anteriores (commit `efc43e3`) mas não foram reexecutados no commit `5140fee`.
+#### B. Estado da versão actual
 
-### 7.6 Testes Não Executados (Requerem Infraestrutura)
+- **Não reexecutado** nesta actualização documental
+- Validação integral com PostgreSQL real e Redis real **pendente** para a fase final
+
+#### C. Testes pendentes (fase final)
+
+- Integração PostgreSQL real
+- Integração Redis real
+- Isolamento entre contas
+- Recuperação de leases
+- Concorrência
+- Outbox e reentrega
+- Fluxo completo N/S → O1 → O2 → PHONE com worker
+- Expiração e renovação de leases sob carga
+
+### 7.5 Testes Não Executados por Dependência de Infraestrutura
 
 | Teste | Razão |
 |-------|-------|
-| Redis real - claims concorrentes | Requer instância Redis real |
-| Redis real - isolamento dispositivos | Requer instância Redis real |
-| Redis real - persistência AOF | Requer instância Redis real |
-| Redis real - recuperação lease | Requer instância Redis real |
-| Redis real - retry/backoff/maxAttempts | Requer instância Redis real |
-| Redis real - expiração/limpeza | Requer instância Redis real |
-| PostgreSQL + Redis real + worker fluxo completo | Requer ambas infraestruturas |
+| Redis real — claims concorrentes | Requer instância Redis real |
+| Redis real — isolamento de dispositivos | Requer instância Redis real |
+| Redis real — persistência AOF | Requer instância Redis real |
+| Redis real — recuperação de lease | Requer instância Redis real |
+| Redis real — retry / backoff / maxAttempts | Requer instância Redis real |
+| Redis real — expiração / limpeza | Requer instância Redis real |
+| PostgreSQL + Redis real + worker (fluxo completo) | Requer ambas as infraestruturas |
 
-**Nota:** Estes testes são pulados automaticamente quando `REDIS_URL` não está configurado. A lógica é validada via adapters em memória e PostgreSQL de teste.
+Estes testes são tipicamente ignorados quando `REDIS_URL` (ou equivalente) não está configurado. A lógica correspondente foi analisada via adapters em memória e código de repositório; **não constitui aprovação da versão actual**.
 
 ---
 
@@ -269,16 +300,18 @@ A validação completa (testes funcionais, de integração e de concorrência) s
 
 | Requisito | Classificação | Observação |
 |-----------|---------------|------------|
-| Sequência obrigatória N/S → O1 → O2 → PHONE | **APROVADO (código)** | Validado por testes unitários e integração históricos |
-| Comunicação segura backend-Android | **APROVADO (código)** | Device auth, leases, idempotência validados historicamente |
-| Isolamento comerciante/dispositivo | **APROVADO (código)** | Testes cross-account passam historicamente |
-| Persistência correta estados | **APROVADO (código)** | Máquina de estados testada historicamente |
-| Gestão filas temporárias | **APROVADO (código)** | Redis + in-memory, cleanup implementado |
-| **Eliminação automática dados terminais** | **CORRIGIDO E VALIDADO (código)** | Implementado em `syncOperationFromDeliveries` |
-| Recuperação tarefas em falhas | **APROVADO (código)** | Worker recupera leases, outbox reconciliation |
-| Idempotência e prevenção duplicação | **APROVADO (código)** | Chaves idempotência + fingerprint |
-| Histórico auditoria sem dados sensíveis | **APROVADO (código)** | Auditoria manual confirma |
-| Dashboards preservados | **APROVADO (código)** | `listForScope`/`summaryForScope` não usam operational_data |
+| Sequência obrigatória N/S → O1 → O2 → PHONE | ANALISADO NO CÓDIGO | Validação histórica em testes; reexecução pendente |
+| Comunicação segura backend–Android (contrato HTTP) | ANALISADO NO CÓDIGO | Device auth, leases e idempotência no backend; integração Automate real pendente |
+| Isolamento comerciante / dispositivo | ANALISADO NO CÓDIGO | Evidência histórica; reexecução pendente |
+| Persistência correcta de estados | ANALISADO NO CÓDIGO | Máquina de estados no código; reexecução pendente |
+| Gestão de filas temporárias | ANALISADO NO CÓDIGO | Redis + in-memory; cleanup implementado |
+| Eliminação automática de dados em estados terminais | CORRIGIDO NO CÓDIGO | Implementado em `syncOperationFromDeliveries`; execução funcional completa pendente |
+| Recuperação de tarefas em falhas | ANALISADO NO CÓDIGO | Worker e outbox; reexecução pendente |
+| Idempotência e prevenção de duplicação | ANALISADO NO CÓDIGO | Evidência histórica; reexecução pendente |
+| Histórico de auditoria sem dados sensíveis | ANALISADO NO CÓDIGO | Auditoria manual de código |
+| Dashboards preservados | ANALISADO NO CÓDIGO | `listForScope` / `summaryForScope` não usam `operational_data` |
+| Integração real Android / Automate | PENDENTE | Explicitamente fora do âmbito demonstrado nesta fase |
+| Comunicação real WhatsApp | PENDENTE | Explicitamente fora do âmbito demonstrado nesta fase |
 
 ---
 
@@ -287,238 +320,152 @@ A validação completa (testes funcionais, de integração e de concorrência) s
 | Risco | Probabilidade | Impacto | Mitigação |
 |-------|---------------|---------|-----------|
 | Race condition entre `completed()` e `deleteTasksForOperation` | Baixa | Médio | Operação idempotente; `deleteTasksForOperation` tolera tarefas inexistentes |
-| Falha parcial: PG commit OK, Redis cleanup falha | Muito baixa | Baixo | Dados já NULL no PG; tarefas Redis expiram por TTL |
-| Worker parado por longo período | Média | Baixo | TTL das tarefas Redis (padrão 24h) garante limpeza eventual |
-| Concorrência em `deleteTasksForOperation` (scan Redis) | Baixa | Baixo | Scan em batches; operações atômicas por chave |
+| Falha parcial: commit PG OK, limpeza Redis falha | Muito baixa | Baixo | Dados já NULL no PG; tarefas Redis expiram por TTL |
+| Worker parado por longo período | Média | Baixo | TTL das tarefas Redis (padrão 24h) favorece limpeza eventual |
+| Concorrência em `deleteTasksForOperation` (scan Redis) | Baixa | Baixo | Scan em batches; operações atómicas por chave |
+| Integração Android/WhatsApp não demonstrada | Certa (estado actual) | Alto para produção | Reservado à fase final; não aprovar produção sem essa evidência |
 
 ---
 
-## 11. Checklist de Validação Final
+## 10. Checklist de Validação
 
-### A. Trabalho Implementado e Documentado
+### A. Implementado e documentado
+
 - [x] Eliminação automática de dados operacionais em COMPLETED/FAILED
 - [x] Limpeza coordenada PostgreSQL (dados + outbox) e Redis (fila de tarefas)
 - [x] Preservação durante retries legítimos (estado RETRYING não dispara limpeza)
-- [x] Segurança de dados - nenhuma exposição em logs, auditoria ou respostas públicas
-- [x] Compatibilidade total com schema existente - zero migrações necessárias
-- [x] Reclamação atómica de intenções de cleanup com lease (`FOR UPDATE SKIP LOCKED` + lease de 5min)
-- [x] Ciclo de vida do worker robusto — recursos partilhados, encerramento seguro, sem race conditions
-- [x] Readiness check completo — valida tabela `integration_operation_cleanup`
-- [x] Exportações públicas restauradas — contrato do módulo `cleanupWorker` preservado
-- [x] Encerramento seguro — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
-- [x] Renovação de lease (heartbeat) para tarefas Android — endpoint `POST /api/device/tasks/:taskId/renew`
-- [x] Origem do PHONE corrigida — PHONE recebido no body da etapa 3 (junto com O2)
+- [x] Protecções de exposição de dados operacionais no código (logs, auditoria, respostas públicas)
+- [x] Compatibilidade com schema existente para a limpeza automática
+- [x] Reclamação atómica de intenções de cleanup com lease (`FOR UPDATE SKIP LOCKED` + lease de 5 min)
+- [x] Ciclo de vida do worker de cleanup (recursos partilhados, encerramento seguro)
+- [x] Readiness check que valida a tabela `integration_operation_cleanup`
+- [x] Exportações públicas do módulo `cleanupWorker` restauradas
+- [x] Encerramento seguro de Redis e PostgreSQL de forma independente
+- [x] Renovação de lease (`POST /api/device/tasks/:taskId/renew`)
+- [x] Origem do PHONE no body da etapa 3 (junto com O2)
+- [x] Documentação do protocolo Android/Automate alinhada com o contrato HTTP do backend
 
-### B. Verificações Efectivamente Executadas
-- [x] Nenhum dado operacional em logs/console
-- [x] Nenhum dado operacional em eventos de auditoria
-- [x] Respostas HTTP públicas não expõem operational_data
-- [x] Eliminação automática confirmada via análise de código (`syncOperationFromDeliveries`)
-- [x] Limpeza outbox validada via análise de código
-- [x] Limpeza Redis validada (in-memory adapter)
-- [x] Compatibilidade com migrações existentes
-- [x] Dashboards funcionais sem dados operacionais
-- [x] Auditoria manual de código confirma ausência de dados operacionais em logs/eventos
+### B. Verificações efectivamente realizadas
 
-### C. Validações Pendentes para a Fase Final
+- [x] Análise manual de código: ausência de exposição óbvia de dados operacionais em logs/console
+- [x] Análise manual de código: eventos de auditoria sem payloads operacionais sensíveis
+- [x] Análise manual de código: respostas HTTP públicas sem `operational_data`
+- [x] Análise de código da eliminação automática em `syncOperationFromDeliveries`
+- [x] Análise de código da limpeza da outbox em estado terminal
+- [x] Análise de código da limpeza Redis (adapters)
+- [x] Confirmação documental de que o protocolo Android declara integração real pendente
+
+**Nota:** Existência de ficheiros de teste **não** equivale a execução bem-sucedida na versão actual.
+
+### C. Validações pendentes (fase final)
+
 - [ ] Testes funcionais completos
-- [ ] Testes de integração PostgreSQL
-- [ ] Testes de integração Redis
+- [ ] Testes de integração com PostgreSQL real
+- [ ] Testes de integração com Redis real
 - [ ] Testes de concorrência
 - [ ] Testes de expiração e renovação de leases
-- [ ] Testes de recuperação e reentrega de tarefas
-- [ ] Confirmação de conclusão das etapas N/S, O1, O2 e PHONE
+- [ ] Testes de recuperação e reentrega
+- [ ] Fluxo completo N/S → O1 → O2 → PHONE
 - [ ] Integração real com Android/Automate
 - [ ] Comunicação real com WhatsApp
 - [ ] Testes de ponta a ponta
 
 ---
 
-## 11. Divergência Identificada: Retenção de PHONE no PostgreSQL
+## 11. Divergência Identificada: Retenção Temporária de PHONE no PostgreSQL
 
-Durante a implementação, identificou-se uma divergência entre o requisito ("PHONE deve ficar apenas temporariamente no Redis") e a implementação atual:
+Durante a implementação, identificou-se uma divergência entre a interpretação restrita (“PHONE apenas no Redis”) e a implementação actual:
 
-**Evidência atual:**
-- `integrationOperationService.js` inclui PHONE em `operational_data` (linha 195)
+**Evidência no código:**
+- `integrationOperationService.js` inclui PHONE em `operational_data`
 - `integrationOperationRepository.js` persiste `operational_data` (incluindo PHONE) no PostgreSQL
-- `outboxDispatcher.js` lê PHONE de `operational_data` para criar a instrução da tarefa PHONE
+- O despacho da outbox lê PHONE de `operational_data` para criar a instrução da tarefa PHONE
 - A limpeza automática em `syncOperationFromDeliveries` apaga `operational_data` (incluindo PHONE) ao atingir estado terminal
 
 **Análise:**
-O PHONE é necessário durante o processamento para:
+O PHONE é necessário durante o ciclo activo para:
 1. Criar a tarefa `OPERATION_ACCOUNT_PHONE` no outbox (etapa 3)
-2. Popular a instrução da tarefa quando o outbox é despachado
+2. Popular a instrução quando a outbox é despachada
 3. Permitir recuperação se o Redis falhar antes do despacho
 
-A limpeza ocorre **automaticamente e transacionalmente** quando a operação atinge COMPLETED ou FAILED, garantindo que PHONE não persista permanentemente.
+A limpeza ocorre automaticamente e de forma transaccional quando a operação atinge COMPLETED ou FAILED.
 
-**Decisão arquitetural:** Manter a persistência temporária no PostgreSQL durante o ciclo de vida ativo da operação, com eliminação automática garantida no estado terminal. Isso garante:
-- Recuperação durável do Outbox se Redis falhar
-- Consistência transacional (PG + limpeza na mesma transação)
-- Eliminação garantida sem depender de TTL Redis ou worker separado
+**Decisão arquitectural registada:** manter persistência temporária no PostgreSQL durante o ciclo de vida activo, com eliminação automática no estado terminal, para recuperar outbox de forma durável e manter consistência transaccional.
 
-**Risco:** Baixo. A eliminação é transacional e testada. O PHONE não permanece após conclusão/falha.
+**Risco residual:** baixo quanto a retenção permanente, desde que a limpeza terminal continue a ser validada por testes de integração na fase final.
 
 ---
 
-## 12. Correções Implementadas nesta Atualização (Commit `103dc14`)
+## 12. Correcções de Worker e Lease (Commits de Implementação Posteriores)
 
-### 12.1 Eliminação da Duplicação de `closeResources()`
+Resumo das correcções de implementação posteriores à primeira limpeza automática (detalhe nos commits `103dc14`, `bbd10f4`, `cb88cf5` / `9fb5e4d` e afins):
 
-**Ficheiro:** `backend/src/workers/cleanupWorker.js`
+### 12.1 `closeResources()` único e seguro
 
-**Problema:** Duas declarações da função `closeResources()` no mesmo ficheiro. A segunda substituía a primeira e eliminava o tratamento de erros.
+Uma única função encerra Redis e PostgreSQL de forma independente, preserva erros e evita encerrar recursos inexistentes ou duas vezes.
 
-**Correção:** Mantida uma única função `closeResources()` que:
-- Encerra Redis e PostgreSQL independentemente
-- Se o encerramento do Redis falhar, o PostgreSQL continua
-- Se o encerramento do PostgreSQL falhar, o erro é tratado
-- Evita encerrar duas vezes os mesmos recursos
-- Preserva erros originais para diagnóstico
-- Comportamento seguro quando recursos ainda não foram criados
+### 12.2 Ciclo de vida no arranque
 
-### 12.2 Ciclo de Vida e Falhas Durante o Arranque
+`createResources()` cria o pool PostgreSQL primeiro; se a criação da fila falhar, o pool é encerrado e a excepção original é preservada.
 
-**Ficheiro:** `backend/src/workers/cleanupWorker.js`
+### 12.3 Reclamação atómica de intenções de cleanup com lease
 
-**createResources():**
-- Pool PostgreSQL criado primeiro
-- Se criação da fila falhar, o Pool é limpo (`pool.end()`)
-- Exceção original preservada
+CTE com `FOR UPDATE SKIP LOCKED`, lease de 5 minutos (`next_attempt_at`), recuperação de intenções abandonadas e exclusividade entre instâncias do worker.
 
-**worker.stop():**
-- Para de aceitar novos trabalhos
-- Aguarda trabalhos em execução (`Promise.allSettled`)
-- Encerra fila Redis e Pool PostgreSQL independentemente
-- Erros de um não impedem o encerramento do outro
+### 12.4 Encerramento e sinais
 
-### 12.3 Exclusividade na Reclamação de Intenções de Cleanup com Lease
+Flag `shuttingDown`, handlers SIGINT/SIGTERM unificados, `worker.stop()` a delegar para `closeResources()`.
 
-**Ficheiro:** `backend/src/workers/cleanupWorker.js` (função `reconcile`)
+### 12.5 Exportações públicas do `cleanupWorker`
 
-**Problema:** Duas instâncias podiam selecionar e processar a mesma intenção simultaneamente. Além disso, uma intenção `IN_PROGRESS` sem lease permanecia bloqueada indefinidamente se o worker falhasse durante o processamento.
+Restauradas: `startCleanupWorker`, `createResources`, `verifyAndPrepare`, `closeResources`.
 
-**Correção:** Reclamação atómica com lease usando CTE com `FOR UPDATE SKIP LOCKED`:
+### 12.6 Renovação de lease e origem do PHONE
 
-```sql
-WITH claimed AS (
-  SELECT id, operation_id, owner_id, attempts, max_attempts
-  FROM integration_operation_cleanup
-  WHERE status IN ('PENDING', 'IN_PROGRESS')
-    AND next_attempt_at <= now()
-  ORDER BY next_attempt_at ASC
-  LIMIT 50
-  FOR UPDATE SKIP LOCKED
-)
-UPDATE integration_operation_cleanup
-SET status = 'IN_PROGRESS',
-    attempts = attempts + 1,
-    next_attempt_at = now() + ($1::int * interval '1 millisecond')
-WHERE id IN (SELECT id FROM claimed)
-RETURNING id, operation_id, owner_id, attempts, max_attempts
-```
-
-**Parâmetro:** `CLAIM_LEASE_MS = 300000` (5 minutos)
-
-**Garantias:**
-1. Duas instâncias não podem reclamar a mesma intenção simultaneamente (`FOR UPDATE SKIP LOCKED`)
-2. Apenas a instância que reclamou processa a intenção
-3. Atualização do estado e reclamação na mesma operação transacional
-4. Lease de 5 minutos: `next_attempt_at` atualizado para `now() + 5min` ao reclamar
-5. Intenções `IN_PROGRESS` com lease válido (`next_attempt_at > now()`) não são reclamadas novamente
-6. Intenções abandonadas (lease expirado: `next_attempt_at <= now()`) são recuperadas automaticamente
-7. Apenas a instância que reclamou pode finalizar a intenção (COMPLETED/FAILED/PENDING com novo backoff)
-
-### 12.4 Encerramento Seguro e Prevenção de Race Conditions
-
-**Ficheiro:** `backend/src/workers/cleanupWorker.js`
-
-- Flag `shuttingDown` impede chamadas concorrentes de shutdown
-- Variável `worker` não sombreada (shadowed) — referência correta ao worker
-- Encerramento unificado: `worker.stop()` delega para `closeResources()` centralizada
-- `closeResources()` encerra Redis e PostgreSQL independentemente; falha de um não impede o outro
-- Erros de encerramento preservados para diagnóstico
-- `process.exit(0)` apenas após encerramento completo
-- `process.once('SIGINT')` e `process.once('SIGTERM')` usam mesmo handler
-- Proteção contra sinal durante arranque: recursos criados são limpos antes de sair
-
-### 12.5 Restauração das Exportações Públicas
-
-**Ficheiro:** `backend/src/workers/cleanupWorker.js`
-
-**Problema:** O commit anterior (`bbd10f4`) removeu acidentalmente as exportações públicas do módulo, quebrando a importação por outros módulos e testes.
-
-**Correção:** Restauradas as exportações completas:
-
-```javascript
-module.exports = {
-  startCleanupWorker,
-  createResources,
-  verifyAndPrepare,
-  closeResources,
-};
-```
-
-**Garantias:**
-1. Todos os consumidores existentes continuam a funcionar sem alterações
-2. Funções utilitárias (`createResources`, `verifyAndPrepare`, `closeResources`) disponíveis para testes e integração
-3. Contrato público do módulo preservado
+- Endpoint `POST /api/device/tasks/:taskId/renew` com validação de lease activo e estados permitidos
+- PHONE no body da etapa 3, documentado no protocolo Android
 
 ---
 
-## 13. Conclusão e Estado Atual
+## 13. Histórico de Commits Relevantes (Branch `feature/paynexa-fase-2`)
 
-A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo de vida de dados operacionais e para os bloqueios identificados na revisão CTO:
+Lista em ordem cronológica aproximada (SHA curto → mensagem real). Inclui commits de implementação e commits documentais **anteriores** a esta versão do relatório.
 
-1. **Eliminação automática e transacional** dos dados operacionais (N, S, O1, O2, telefone) quando a operação atinge COMPLETED ou FAILED
-2. **Limpeza coordenada** entre PostgreSQL (dados + outbox) e Redis (fila de tarefas)
-3. **Preservação durante retries legítimos** (estado RETRYING não dispara limpeza)
-4. **Segurança de dados** - nenhuma exposição em logs, auditoria ou respostas públicas
-5. **Compatibilidade total** com schema existente - zero migrações necessárias
-6. **Reclamação atómica de intenções de cleanup com lease** — `FOR UPDATE SKIP LOCKED` + lease de 5min impede processamento duplicado e permite recuperação de tarefas abandonadas
-7. **Ciclo de vida do worker robusto** — recursos partilhados, encerramento seguro, sem race conditions
-8. **Readiness check completo** — valida tabela `integration_operation_cleanup`
-9. **Exportações públicas restauradas** — contrato do módulo `cleanupWorker` preservado
-10. **Encerramento seguro** — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
-11. **Renovação de lease (heartbeat) para tarefas Android** — endpoint `POST /api/device/tasks/:taskId/renew` com validação de lease ativo, estados permitidos e rejeição de leases expirados
-12. **Origem do PHONE corrigida** — PHONE recebido no body da etapa 3 (junto com O2), não das definições da conta (`user_settings.settings.emola_number` removido na migration 011)
+| SHA curto | Mensagem |
+|-----------|----------|
+| `6af890c` | feat: add N/S/O1/O2 staged flow with plain delivery and Android task routing |
+| `42f911d` | fix: sequential flow N/S/O1/O2/PHONE with outbox backoff and O2→PHONE dependency |
+| `b1e0b06` | fix: enforce sequential Android task completion N/S → O1 → O2 → PHONE |
+| `f057dc3` | fix: require completed Android predecessor before stage submission |
+| `9553693` | fix: finalize phase 2 operational data lifecycle and android delivery |
+| `75432d7` | docs: update phase 2 audit report with final results |
+| `efc43e3` | fix: complete phase 2 corrections - operational data lifecycle, cleanup, validation, sequence enforcement |
+| `fd62fb5` | fix: complete phase 2 frontend cleanup and worker fixes |
+| `103dc14` | fix: correct readiness check and cleanup worker lifecycle |
+| `bbd10f4` | fix: harden cleanup worker lifecycle and atomic claims |
+| `cb88cf5` | fix: enforce cleanup claims with lease and safe shutdown |
+| `a8c3182` | fix: outbox payload initialization for task dispatch |
+| `9fb5e4d` | fix: implement lease renewal and PHONE origin fix |
+| `8fa894f` | docs: finalize phase 2 android communication protocol |
+| `5140fee` | docs: correct phase 2 protocol and audit report |
+| `463611d` | docs: finalize phase 2 audit report accuracy |
 
-**Testes da versão actual: PENDENTES.** A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma.
+O commit que publica **esta** revisão do relatório será criado após a escrita do ficheiro; se necessário, o histórico pode ser actualizado numa passagem posterior sem criar referência circular ao SHA ainda inexistente.
 
-**Commits:**
-- `103dc14` — `fix: correct readiness check and cleanup worker lifecycle`
-- `bbd10f4` — `fix: harden cleanup worker lifecycle and atomic claims`
-- `9fb5e4d` — `fix: enforce cleanup claims with lease and safe shutdown`
-- `a8c3182` — `fix: outbox payload initialization for task dispatch`
-- `8fa894f` — `docs: finalize phase 2 android communication protocol`
-- `5140fee` — `docs: correct phase 2 protocol and audit report`
+---
 
-**Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
+## 14. Conclusão
 
-A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo de vida de dados operacionais e para os bloqueios identificados na revisão CTO:
+As correcções técnicas da Fase 2 foram implementadas no código da branch `feature/paynexa-fase-2`:
 
-1. **Eliminação automática e transacional** dos dados operacionais (N, S, O1, O2, telefone) quando a operação atinge COMPLETED ou FAILED
-2. **Limpeza coordenada** entre PostgreSQL (dados + outbox) e Redis (fila de tarefas)
-3. **Preservação durante retries legítimos** (estado RETRYING não dispara limpeza)
-4. **Segurança de dados** — nenhuma exposição em logs, auditoria ou respostas públicas
-5. **Compatibilidade total** com schema existente — zero migrações necessárias
-6. **Reclamação atómica de intenções de cleanup com lease** — `FOR UPDATE SKIP LOCKED` + lease de 5min impede processamento duplicado e permite recuperação de tarefas abandonadas
-7. **Ciclo de vida do worker robusto** — recursos partilhados, encerramento seguro, sem race conditions
-8. **Readiness check completo** — valida tabela `integration_operation_cleanup`
-9. **Exportações públicas restauradas** — contrato do módulo `cleanupWorker` preservado
-10. **Encerramento seguro** — Redis e PostgreSQL fechados independentemente, erros preservados, sinais SIGINT/SIGTERM tratados
-12. **Origem do PHONE corrigida** — PHONE recebido no body da etapa 3 (junto com O2), não das definições da conta (`user_settings.settings.emola_number` removido na migration 011)
+- Eliminação automática e transaccional dos dados operacionais em estados terminais
+- Limpeza coordenada entre PostgreSQL e Redis
+- Sequência prevista **N/S → O1 → O2 → PHONE**
+- Mecanismos de fila, outbox, leases, renovação de lease e worker de cleanup
+- Protocolo HTTP de comunicação com o dispositivo documentado em `docs/api/android-automate-protocol.md`
 
-**Testes da versão actual: PENDENTES.** A validação completa (testes funcionais, de integração e de concorrência) será realizada na fase final da plataforma.
+O backend disponibiliza o protocolo de comunicação e os mecanismos de gestão de tarefas. **A integração real com Android/Automate ainda não foi demonstrada.** **A comunicação real com WhatsApp ainda não foi demonstrada.**
 
-**Commits:**
-- `103dc14` — `fix: correct readiness check and cleanup worker lifecycle`
-- `bbd10f4` — `fix: harden cleanup worker lifecycle and atomic claims`
-- `9fb5e4d` — `fix: enforce cleanup claims with lease and safe shutdown`
-- `a8c3182` — `fix: outbox payload initialization for task dispatch`
-- `8fa894f` — `docs: finalize phase 2 android communication protocol`
-- `5140fee` — `docs: correct phase 2 protocol and audit report`
+Os testes completos da versão final (funcionais, integração PostgreSQL/Redis reais, concorrência, recuperação, renovação de leases, fluxo completo e ponta a ponta) **continuam pendentes**. Resultados históricos do commit `efc43e3` (91 passaram, 13 ignorados, 4 falharam) **não** aprovam a versão actual.
 
-**Branch:** `feature/paynexa-fase-2` → `origin/feature/paynexa-fase-2`
-
-A Fase 2 tem as correções técnicas implementadas para os requisitos de ciclo de vida de dados operacionais e para os bloqueios identificados na revisão CTO. A implementação contempla o fluxo sequencial de tarefas N/S → O1 → O2 → PHONE com confirmação real do Android, limpeza coordenada de dados operacionais, recuperação de leases, e proteções de concorrência. A documentação do protocolo Android/Automate e o relatório de auditoria estão alinhados com a implementação. A integração real com Android/Automate e WhatsApp, bem como a execução completa dos testes funcionais e de integração, permanece reservada para a fase final do projecto. A aprovação final será feita numa revisão CTO independente após execução dos testes completos.
+A aprovação desta fase **não** equivale a aprovação de produção. A decisão de produção depende de revisão CTO independente após a execução e evidência dos testes completos e da integração real Android/WhatsApp.
