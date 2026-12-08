@@ -249,6 +249,30 @@ function repository(database = pool) {
           if (!current) throw Object.assign(new Error('Operação não encontrada.'), { statusCode: 404 });
           if (current.status !== expectedStatus) throw Object.assign(new Error(`A operação está no estado ${current.status}.`), { statusCode: 409 });
 
+          // Validate predecessor delivery is COMPLETED before allowing stage progression
+          let predecessorTaskType = null;
+          let predecessorErrorMessage = null;
+          if (stage === 'STAGE_2') {
+            predecessorTaskType = 'OPERATION_STAGE_N_S';
+            predecessorErrorMessage = 'A etapa O1 só pode ser submetida depois da conclusão de N/S no Android.';
+          } else if (stage === 'STAGE_3') {
+            predecessorTaskType = 'OPERATION_STAGE_O1';
+            predecessorErrorMessage = 'A etapa O2 só pode ser submetida depois da conclusão de O1 no Android.';
+          }
+
+          if (predecessorTaskType) {
+            const predResult = await client.query(
+              `SELECT status FROM integration_operation_deliveries
+               WHERE operation_id = $1 AND owner_id = $2 AND task_type = $3
+               FOR UPDATE`,
+              [operationId, ownerId, predecessorTaskType]
+            );
+            const predecessor = predResult.rows[0];
+            if (!predecessor || predecessor.status !== 'COMPLETED') {
+              throw Object.assign(new Error(predecessorErrorMessage), { statusCode: 409 });
+            }
+          }
+
           const operation = (await client.query(
             `UPDATE integration_operations
              SET status = $1,

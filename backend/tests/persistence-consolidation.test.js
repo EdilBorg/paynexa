@@ -125,22 +125,28 @@ test('transactionRepository.createWithEvent persiste operação, evento e audito
 test('integrationOperationRepository valida filtros de consulta e sincroniza delivery_status na advanceStage', async () => {
   const pool = createMockPool((sql, values) => {
     if (sql.includes('FROM integration_operation_requests')) return { rows: [] };
+    // Check delivery query first (before generic FOR UPDATE)
+    if (sql.includes('FROM integration_operation_deliveries')) {
+      // For STAGE_3 validation, need O1 to be COMPLETED
+      // The query uses parameterized $3 for task_type, so check values array
+      if (values && values[2] === 'OPERATION_STAGE_O1') {
+        return { rows: [{ id: 'd2', task_id: 'op-1:OPERATION_STAGE_O1', task_type: 'OPERATION_STAGE_O1', status: 'COMPLETED', attempt_count: 1 }] };
+      }
+      return {
+        rows: [
+          { id: 'd1', task_id: 'op-1:OPERATION_STAGE_N_S', task_type: 'OPERATION_STAGE_N_S', status: 'COMPLETED', attempt_count: 1 },
+          { id: 'd2', task_id: 'op-1:OPERATION_STAGE_O1', task_type: 'OPERATION_STAGE_O1', status: 'COMPLETED', attempt_count: 1 },
+          { id: 'd3', task_id: 'op-1:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: 'PENDING', attempt_count: 0 },
+          { id: 'd4', task_id: 'op-1:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', status: 'PENDING', attempt_count: 0 }
+        ]
+      };
+    }
     if (sql.includes('FOR UPDATE')) return { rows: [{ id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_STAGE_3', operational_data: { N: '1', S: '2', O1: '3' } }] };
     if (sql.startsWith('UPDATE integration_operations\n       SET status = $1,\n           delivery_stage')) {
       return { rows: [{ id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', status: values[0], delivery_stage: values[1], delivery_status: values[2] }] };
     }
     if (sql.startsWith('UPDATE integration_operations')) return { rows: [{ id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_DELIVERY', delivery_stage: 'OPERATION_STAGE_O1', delivery_status: 'QUEUED' }] };
     if (sql.startsWith('INSERT INTO integration_operation_deliveries')) return { rows: [{ id: 'del-new' }] };
-    if (sql.includes('FROM integration_operation_deliveries')) {
-      return {
-        rows: [
-          { id: 'd1', task_id: 'op-1:OPERATION_STAGE_N_S', task_type: 'OPERATION_STAGE_N_S', status: 'COMPLETED', attempt_count: 1 },
-          { id: 'd2', task_id: 'op-1:OPERATION_STAGE_O1', task_type: 'OPERATION_STAGE_O1', status: 'QUEUED', attempt_count: 0 },
-          { id: 'd3', task_id: 'op-1:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: 'PENDING', attempt_count: 0 },
-          { id: 'd4', task_id: 'op-1:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', status: 'PENDING', attempt_count: 0 }
-        ]
-      };
-    }
     return { rows: [] };
   });
 
@@ -160,11 +166,12 @@ test('integrationOperationRepository valida filtros de consulta e sincroniza del
     requestFingerprint: Buffer.from('fp')
   });
   assert.equal(advanced.created.delivery_stage, 'OPERATION_ACCOUNT_PHONE');
-  assert.equal(advanced.created.delivery_status, 'QUEUED');
+  // delivery_status is PENDING because outbox entry is created but not yet dispatched
+  assert.equal(advanced.created.delivery_status, 'PENDING');
   const syncUpdate = pool.queries.filter((q) => q.sql.startsWith('UPDATE integration_operations')).at(-1);
   assert.equal(syncUpdate.values[0], 'WAITING_DELIVERY');
   assert.equal(syncUpdate.values[1], 'OPERATION_ACCOUNT_PHONE');
-  assert.equal(syncUpdate.values[2], 'QUEUED');
+  assert.equal(syncUpdate.values[2], 'PENDING');
 });
 
 test('deviceTaskService.next sincroniza leases expirados durante claimNext para PostgreSQL', async () => {
