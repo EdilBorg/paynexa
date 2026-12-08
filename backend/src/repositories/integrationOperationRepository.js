@@ -140,6 +140,7 @@ function repository(database = pool) {
     let nextStatus = operation.status;
     let completedAt = operation.completed_at;
     let event = null;
+    let reachedTerminal = false;
 
     if (allCompleted && operation.status === STAGE_STATES.WAITING_DELIVERY) {
       nextStatus = STAGE_STATES.COMPLETED;
@@ -151,6 +152,7 @@ function repository(database = pool) {
         toStatus: STAGE_STATES.COMPLETED,
         reasonCode: 'ALL_DELIVERIES_COMPLETED'
       };
+      reachedTerminal = true;
     } else if (anyFailed && !['COMPLETED', 'FAILED'].includes(operation.status)) {
       nextStatus = STAGE_STATES.FAILED;
       event = {
@@ -160,6 +162,7 @@ function repository(database = pool) {
         toStatus: STAGE_STATES.FAILED,
         reasonCode: reasonCode || 'DELIVERY_FAILED'
       };
+      reachedTerminal = true;
     }
 
     const updatedOperation = (await client.query(
@@ -188,7 +191,31 @@ function repository(database = pool) {
       );
     }
 
-    return updatedOperation;
+    if (reachedTerminal) {
+      await client.query(
+        `UPDATE integration_operations
+         SET operational_data = NULL,
+             operational_data_encrypted = NULL,
+             operational_data_fingerprint = NULL,
+             operational_data_deleted_at = now()
+         WHERE id = $1 AND owner_id = $2
+           AND (operational_data IS NOT NULL OR operational_data_encrypted IS NOT NULL)`,
+        [operation.id, operation.owner_id]
+      );
+      await client.query(
+        `UPDATE integration_delivery_outbox
+         SET payload = NULL,
+             status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE status END
+         WHERE operation_id = $1 AND owner_id = $2`,
+        [operation.id, operation.owner_id]
+      );
+      updatedOperation.operational_data = null;
+      updatedOperation.operational_data_encrypted = null;
+      updatedOperation.operational_data_fingerprint = null;
+      updatedOperation.operational_data_deleted_at = new Date();
+    }
+
+    return { operation: updatedOperation, reachedTerminal };
   }
 
   return {
@@ -225,8 +252,8 @@ function repository(database = pool) {
             payload: data
           });
           const deliveries = await loadDeliveriesTx(client, operation.id, ownerId);
-          const syncedOperation = await syncOperationFromDeliveries(client, operation, deliveries);
-          return { created: syncedOperation };
+          const syncResult = await syncOperationFromDeliveries(client, operation, deliveries);
+          return { created: syncResult.operation, reachedTerminal: syncResult.reachedTerminal };
         });
       } catch (error) {
         if (error.code !== '23505') throw error;
@@ -328,8 +355,8 @@ function repository(database = pool) {
           }
 
           const deliveries = await loadDeliveriesTx(client, operation.id, ownerId);
-          const syncedOperation = await syncOperationFromDeliveries(client, operation, deliveries);
-          return { created: syncedOperation };
+          const syncResult = await syncOperationFromDeliveries(client, operation, deliveries);
+          return { created: syncResult.operation, reachedTerminal: syncResult.reachedTerminal };
         });
       } catch (error) {
         if (error.code !== '23505') throw error;
@@ -496,8 +523,8 @@ function repository(database = pool) {
         }
 
         const deliveries = await loadDeliveriesTx(client, operationId, ownerId);
-        const updatedOperation = await syncOperationFromDeliveries(client, operation, deliveries);
-        return { operation: updatedOperation, deliveries };
+        const syncResult = await syncOperationFromDeliveries(client, operation, deliveries);
+        return { operation: syncResult.operation, deliveries, reachedTerminal: syncResult.reachedTerminal };
       });
     },
 
@@ -642,8 +669,8 @@ function repository(database = pool) {
         }
 
         const deliveries = await loadDeliveriesTx(client, operationId, ownerId);
-        const updatedOperation = await syncOperationFromDeliveries(client, operation, deliveries, safeReasonCode);
-        return { operation: updatedOperation, delivery: updatedDelivery, deliveries, ignored: false };
+        const syncResult = await syncOperationFromDeliveries(client, operation, deliveries, safeReasonCode);
+        return { operation: syncResult.operation, delivery: updatedDelivery, deliveries, ignored: false, reachedTerminal: syncResult.reachedTerminal };
       });
     },
 

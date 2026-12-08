@@ -153,6 +153,15 @@ function createInMemoryDeviceTaskQueue(options = {}) {
     },
 
     async close() {},
+
+    async deleteTasksForOperation(operationId, ownerId) {
+      for (const [taskId, task] of tasks.entries()) {
+        if (task.operationId === operationId && task.ownerId === ownerId) {
+          tasks.delete(taskId);
+        }
+      }
+    },
+
     _tasks: tasks
   };
 }

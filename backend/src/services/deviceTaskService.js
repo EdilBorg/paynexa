@@ -12,9 +12,9 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
   }
 
   async function mark(task, status, extras = {}) {
-    if (!task?.operationId || !integrationOperationRepository) return;
+    if (!task?.operationId || !integrationOperationRepository) return null;
     if (typeof integrationOperationRepository.recordDeliveryTransition === 'function') {
-      await integrationOperationRepository.recordDeliveryTransition({
+      const result = await integrationOperationRepository.recordDeliveryTransition({
         operationId: task.operationId,
         ownerId: task.ownerId,
         deviceId: task.deviceId,
@@ -26,9 +26,10 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
         reasonCode: extras.reasonCode ?? task.result?.reasonCode ?? null,
         failureClass: extras.failureClass ?? task.result?.failureClass ?? null
       });
-      return;
+      return result;
     }
     await integrationOperationRepository.markDelivery?.(task.operationId, task.ownerId, { stage: task.taskType, status });
+    return null;
   }
 
   async function assertAssociation({ ownerId, deviceId, operationId }) {
@@ -130,7 +131,7 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
 
     async completed(device, input) {
       const task = await requireQueue().complete({ ...input, ownerId: device.ownerId, deviceId: device.id });
-      await mark(task, 'COMPLETED', { leaseId: input.leaseId });
+      const markResult = await mark(task, 'COMPLETED', { leaseId: input.leaseId });
       await audit({
         actorUserId: device.ownerId,
         targetUserId: device.ownerId,
@@ -139,12 +140,18 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
         entityId: task.taskId
       });
       await dispatchUnlockedDeliveries(task);
+      if (markResult?.reachedTerminal) {
+        const adapter = requireQueue();
+        if (typeof adapter.deleteTasksForOperation === 'function') {
+          await adapter.deleteTasksForOperation(task.operationId, task.ownerId);
+        }
+      }
       return task;
     },
 
     async failed(device, input) {
       const result = await requireQueue().fail({ ...input, ownerId: device.ownerId, deviceId: device.id });
-      await mark(result.task, result.retryScheduled ? 'RETRYING' : 'FAILED', {
+      const markResult = await mark(result.task, result.retryScheduled ? 'RETRYING' : 'FAILED', {
         leaseId: input.leaseId,
         reasonCode: result.task.result?.reasonCode,
         failureClass: result.task.result?.failureClass
@@ -157,10 +164,23 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
         entityId: result.task.taskId,
         details: { reasonCode: result.task.result?.reasonCode, retryScheduled: result.retryScheduled }
       });
+      if (markResult?.reachedTerminal) {
+        const adapter = requireQueue();
+        if (typeof adapter.deleteTasksForOperation === 'function') {
+          await adapter.deleteTasksForOperation(result.task.operationId, result.task.ownerId);
+        }
+      }
       return result;
     },
 
-    syncRecoveredTask
+    syncRecoveredTask,
+
+    async cleanupOperationQueue(operationId, ownerId) {
+      const adapter = requireQueue();
+      if (typeof adapter.deleteTasksForOperation === 'function') {
+        await adapter.deleteTasksForOperation(operationId, ownerId);
+      }
+    }
   };
 }
 

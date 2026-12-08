@@ -276,6 +276,9 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
       const operation = await integrationOperationRepository.getForOwner(operationId, user.id);
       if (!operation) throw operationError('Operação não encontrada.', 404);
       const deleted = await integrationOperationRepository.deleteDataForOwner(operationId, user.id);
+      if (deviceTaskService && typeof deviceTaskService.cleanupOperationQueue === 'function') {
+        await deviceTaskService.cleanupOperationQueue(operationId, user.id);
+      }
       return {
         success: true,
         operation_id: operationId,
