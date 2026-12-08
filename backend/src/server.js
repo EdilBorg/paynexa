@@ -1,6 +1,6 @@
 const { createApp } = require('./app');
 const pool = require('./db/pool');
-const { port, nodeEnv, databaseUrl } = require('./config/env');
+const { port, nodeEnv, databaseUrl, databaseSslMode } = require('./config/env');
 const { verifyProductionPersistence, verifyDatabaseSchema } = require('./db/readiness');
 const { createRedisDeviceTaskQueue } = require('./services/redisDeviceTaskQueue');
 
@@ -15,6 +15,7 @@ async function start() {
       nodeEnv,
       databaseUrl,
       redisUrl: process.env.REDIS_URL,
+      databaseSslMode,
       pool,
       redisHealth: queue?.health ? () => queue.health() : null
     });

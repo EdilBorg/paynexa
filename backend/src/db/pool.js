@@ -1,11 +1,8 @@
 const { Pool } = require('pg');
-const { databaseUrl, nodeEnv, databaseSslMode } = require('../config/env');
+const { databaseUrl, databaseSslMode } = require('../config/env');
 
 function buildSslConfig(sslMode) {
   if (sslMode === 'disable') return undefined;
-  if (sslMode === 'allow' || sslMode === 'prefer') {
-    return { rejectUnauthorized: false };
-  }
   if (sslMode === 'require') {
     return { rejectUnauthorized: true };
   }

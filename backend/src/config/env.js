@@ -9,7 +9,7 @@ if (Number.isNaN(port) || port < 1 || port > 65535) {
   throw new Error('PORT deve ser um número entre 1 e 65535.');
 }
 
-const SSL_MODES = Object.freeze(['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full']);
+const SSL_MODES = Object.freeze(['disable', 'require', 'verify-ca', 'verify-full']);
 const databaseSslMode = process.env.DATABASE_SSL_MODE || (process.env.NODE_ENV === 'production' ? 'require' : 'disable');
 if (!SSL_MODES.includes(databaseSslMode)) {
   throw new Error(`DATABASE_SSL_MODE inválido: ${databaseSslMode}. Valores permitidos: ${SSL_MODES.join(', ')}`);
