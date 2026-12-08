@@ -1,3 +1,5 @@
+const { dispatchOutboxRecord, recordOutboxFailure } = require('./outboxDispatcher');
+
 function createDeviceTaskService({ queue, deviceRepository, transactionRepository, integrationOperationRepository = null, auditRepository = null }) {
   function requireQueue() {
     if (!queue) throw Object.assign(new Error('Adapter de tarefas de produção não configurado.'), { statusCode: 503 });
@@ -54,23 +56,42 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
     });
   }
 
-  return {
-    async enqueue(input) {
-      const adapter = requireQueue();
-      await assertAssociation(input);
-      const task = await adapter.enqueue(input);
-      await audit({
-        actorUserId: input.ownerId,
-        targetUserId: input.ownerId,
-        action: 'DEVICE_TASK_ENQUEUED',
-        entityType: 'DEVICE_TASK',
-        entityId: task.taskId
-      });
-      if (!input.fromOutbox) {
-        await mark(task, 'QUEUED');
+  async function enqueueInternal(input) {
+    const adapter = requireQueue();
+    await assertAssociation(input);
+    const task = await adapter.enqueue(input);
+    await audit({
+      actorUserId: input.ownerId,
+      targetUserId: input.ownerId,
+      action: 'DEVICE_TASK_ENQUEUED',
+      entityType: 'DEVICE_TASK',
+      entityId: task.taskId
+    });
+    if (!input.fromOutbox) {
+      await mark(task, 'QUEUED');
+    }
+    return task;
+  }
+
+  async function dispatchUnlockedDeliveries(task) {
+    if (!task?.operationId || !integrationOperationRepository) return;
+    if (typeof integrationOperationRepository.listPendingOutboxForOperation !== 'function') return;
+    const pending = await integrationOperationRepository.listPendingOutboxForOperation(task.operationId, task.ownerId);
+    for (const row of pending) {
+      try {
+        await dispatchOutboxRecord({
+          row,
+          integrationOperationRepository,
+          enqueueTask: enqueueInternal
+        });
+      } catch (error) {
+        await recordOutboxFailure(integrationOperationRepository, row, error);
       }
-      return task;
-    },
+    }
+  }
+
+  return {
+    enqueue: enqueueInternal,
 
     async next(device) {
       const adapter = requireQueue();
@@ -117,6 +138,7 @@ function createDeviceTaskService({ queue, deviceRepository, transactionRepositor
         entityType: 'DEVICE_TASK',
         entityId: task.taskId
       });
+      await dispatchUnlockedDeliveries(task);
       return task;
     },
 

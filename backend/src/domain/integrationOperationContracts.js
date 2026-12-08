@@ -62,6 +62,13 @@ const DELIVERY_STATUS_LABELS = Object.freeze({
 
 const STAGE_FIELDS = Object.freeze({ STAGE_1: ['N', 'S'], STAGE_2: ['O1'], STAGE_3: ['O2'] });
 const MAX_OPERATIONAL_VALUE_LENGTH = 500;
+const OUTBOX_RETRY_BASE_MS = 5_000;
+const OUTBOX_RETRY_MAX_MS = 60_000;
+
+function calculateOutboxRetryDelayMs(attempts = 0) {
+  const exponent = Number.isFinite(Number(attempts)) ? Math.max(0, Math.min(Math.trunc(Number(attempts)), 4)) : 0;
+  return Math.min(OUTBOX_RETRY_BASE_MS * (2 ** exponent), OUTBOX_RETRY_MAX_MS);
+}
 
 function operationError(message, statusCode = 400) { return Object.assign(new Error(message), { statusCode }); }
 
@@ -191,6 +198,9 @@ module.exports = {
   OPERATION_STATUS_LABELS,
   DELIVERY_STATUS_LABELS,
   MAX_OPERATIONAL_VALUE_LENGTH,
+  OUTBOX_RETRY_BASE_MS,
+  OUTBOX_RETRY_MAX_MS,
+  calculateOutboxRetryDelayMs,
   validateStagePayload,
   assertStageTransition,
   operationStatusLabel,

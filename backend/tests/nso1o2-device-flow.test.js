@@ -143,16 +143,39 @@ function makeFullInMemoryHarness({ clock, leaseMs = 30_000, retryDelayMs = 50, m
       return [...deliveries.values()].filter((d) => ids.includes(d.operation_id) && (!ownerId || d.owner_id === ownerId));
     },
     async listPendingOutboxForOperation(id, ownerId) {
-      return [...outbox.values()].filter((o) => o.operation_id === id && o.owner_id === ownerId && o.status === 'PENDING');
+      return [...outbox.values()].filter((o) => {
+        if (o.operation_id !== id || o.owner_id !== ownerId || o.status !== 'PENDING' || !o.payload) return false;
+        if (o.task_type === 'OPERATION_ACCOUNT_PHONE') {
+          return deliveries.get(`${id}:OPERATION_STAGE_O2`)?.status === 'COMPLETED';
+        }
+        return true;
+      });
     },
     async listPendingOutbox() {
       const now = clock ? clock() : Date.now();
-      return [...outbox.values()].filter((o) => o.status === 'PENDING' && o.next_attempt_at <= now);
+      return [...outbox.values()].filter((o) => {
+        if (o.status !== 'PENDING' || !o.payload || o.next_attempt_at > now) return false;
+        if (o.task_type === 'OPERATION_ACCOUNT_PHONE') {
+          return deliveries.get(`${o.operation_id}:OPERATION_STAGE_O2`)?.status === 'COMPLETED';
+        }
+        return true;
+      });
+    },
+    async cancelOutboxItem({ outboxId, reasonMessage = 'OUTBOX_CANCELLED' }) {
+      const row = outbox.get(outboxId);
+      if (!row || row.status !== 'PENDING') return null;
+      row.status = 'CANCELLED';
+      row.payload = null;
+      row.last_error = reasonMessage;
+      return row;
     },
     async markOutboxDispatched({ outboxId, operationId, ownerId, taskId }) {
       const row = outbox.get(outboxId);
       const operation = operations.get(operationId);
       if (!row || !operation || operation.owner_id !== ownerId || row.status !== 'PENDING') return null;
+      if (row.task_type === 'OPERATION_ACCOUNT_PHONE' && deliveries.get(`${operationId}:OPERATION_STAGE_O2`)?.status !== 'COMPLETED') {
+        throw Object.assign(new Error('O2 ainda não foi concluída.'), { statusCode: 409 });
+      }
       row.status = 'DISPATCHED';
       row.payload = null;
       const delivery = deliveries.get(taskId);
@@ -164,11 +187,13 @@ function makeFullInMemoryHarness({ clock, leaseMs = 30_000, retryDelayMs = 50, m
       syncOperation(operation);
       return { operation };
     },
-    async markOutboxFailed({ outboxId, errorMessage }) {
+    async markOutboxFailed({ outboxId, errorMessage, retryDelayMs = 5000 }) {
       const row = outbox.get(outboxId);
       if (!row || row.status !== 'PENDING') return null;
       row.attempts += 1;
       row.last_error = errorMessage;
+      row.last_retry_delay_ms = retryDelayMs;
+      row.next_attempt_at = (clock ? clock() : Date.now()) + retryDelayMs;
       return row;
     },
     async recordDeliveryTransition({ operationId, ownerId, deviceId, taskId, taskType, status, attemptNumber = 0, leaseId = null, reasonCode = null, failureClass = null }) {
@@ -194,6 +219,15 @@ function makeFullInMemoryHarness({ clock, leaseMs = 30_000, retryDelayMs = 50, m
       events.push({ operation_id: operationId, stage: taskType, event_type: `DELIVERY_${status}`, from_status: prev, to_status: status, reason_code: reasonCode || status, task_id: taskId, created_at: new Date().toISOString() });
       if (['COMPLETED', 'RETRYING', 'FAILED'].includes(status) && attemptNumber >= 1) {
         attempts.push({ operation_id: operationId, stage: taskType, attempt_number: attemptNumber, outcome: status === 'COMPLETED' ? 'SUCCESS' : (status === 'RETRYING' ? 'TRANSIENT_FAILURE' : 'DEFINITIVE_FAILURE'), failure_class: failureClass, reason_code: reasonCode });
+      }
+      if (taskType === 'OPERATION_STAGE_O2' && status === 'FAILED') {
+        for (const row of outbox.values()) {
+          if (row.operation_id === operationId && row.owner_id === ownerId && row.task_type === 'OPERATION_ACCOUNT_PHONE' && row.status === 'PENDING') {
+            row.status = 'CANCELLED';
+            row.payload = null;
+            row.last_error = 'PREDECESSOR_O2_FAILED';
+          }
+        }
       }
       syncOperation(operation, reasonCode);
       return { operation, delivery, ignored: false };
@@ -281,15 +315,38 @@ test('publica N/S juntos, O1 e O2 separadamente e o número somente depois de O2
 
   const third = await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val' } });
   assert.equal(third.status, 'WAITING_DELIVERY');
+  assert.equal(third.stages.OPERATION_STAGE_O2.status, 'QUEUED');
+  assert.equal(third.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
+  assert.equal(h.queue._tasks.size, 3);
+  assert.deepEqual([...h.queue._tasks.values()].map((t) => t.taskType), ['OPERATION_STAGE_N_S', 'OPERATION_STAGE_O1', 'OPERATION_STAGE_O2']);
+
+  // Idempotent replay before O2 completes must not dispatch PHONE or duplicate tasks
+  await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val' } });
+  assert.equal(h.queue._tasks.size, 3);
+
+  // Outbox reconciliation while O2 is not COMPLETED must NOT dispatch PHONE
+  await h.integrationOperationService.reconcileOutbox();
+  assert.equal(h.queue._tasks.size, 3);
+
+  // Claim and complete N/S, O1, O2 -> only after O2 COMPLETED is PHONE dispatched
+  const dev = { id: h.devices.get('device-owner-1').id, ownerId: 'owner-1' };
+  const tNS = await h.deviceTaskService.next(dev);
+  const tO1 = await h.deviceTaskService.next(dev);
+  const tO2 = await h.deviceTaskService.next(dev);
+  assert.equal(await h.deviceTaskService.next(dev), null);
+  assert.deepEqual(tNS.instruction, { N: '001', S: '02' });
+  assert.deepEqual(tO1.instruction, { O1: 'O1-val' });
+  assert.deepEqual(tO2.instruction, { O2: 'O2-val' });
+
+  await h.deviceTaskService.received(dev, tO2);
+  await h.deviceTaskService.completed(dev, { ...tO2, result: { status: 'COMPLETED' } });
   assert.equal(h.queue._tasks.size, 4);
   const queuedTasks = [...h.queue._tasks.values()];
   assert.deepEqual(queuedTasks.map((t) => t.taskType), ['OPERATION_STAGE_N_S', 'OPERATION_STAGE_O1', 'OPERATION_STAGE_O2', 'OPERATION_ACCOUNT_PHONE']);
-  assert.deepEqual(queuedTasks[0].instruction, { N: '001', S: '02' });
-  assert.deepEqual(queuedTasks[1].instruction, { O1: 'O1-val' });
-  assert.deepEqual(queuedTasks[2].instruction, { O2: 'O2-val' });
   assert.deepEqual(queuedTasks[3].instruction, { phoneNumber: '861234567' });
+  assert.notEqual(tNS.taskId, tO1.taskId);
 
-  // Idempotent replay does not duplicate tasks
+  // Idempotent replay after O2 completion does not duplicate tasks
   await h.integrationOperationService.stage3({ user: owner, operationId: second.operation_id, idempotencyKey: 'three', body: { O2: 'O2-val' } });
   assert.equal(h.queue._tasks.size, 4);
 });
@@ -322,43 +379,45 @@ test('O2 e PHONE mantêm estados independentes e operação só fica COMPLETED a
 
     assert.equal(s3.status, 'WAITING_DELIVERY');
     assert.equal(s3.intake.all_received, true);
-    assert.equal(s3.delivery_summary.queued, 4);
+    assert.equal(s3.delivery_summary.queued, 3);
+    assert.equal(s3.delivery_summary.pending, 1);
 
-    // Claim all 4 tasks
+    // Claim the 3 available tasks; PHONE is not available yet!
     const tasks = [];
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       const next = await (await fetch(`${baseUrl}/api/device/tasks/next`, { headers: devHeaders })).json();
       tasks.push(next.task);
     }
-    const [nsTask, o1Task, o2Task, phoneTask] = tasks;
+    assert.equal((await (await fetch(`${baseUrl}/api/device/tasks/next`, { headers: devHeaders })).json()).task, null);
+    const [nsTask, o1Task, o2Task] = tasks;
     assert.equal(o2Task.taskType, 'OPERATION_STAGE_O2');
-    assert.equal(phoneTask.taskType, 'OPERATION_ACCOUNT_PHONE');
 
-    // Confirm PHONE first (QUEUED -> CLAIMED -> RECEIVED), O2 must STILL be CLAIMED and continue receiving confirmations!
-    await fetch(`${baseUrl}/api/device/tasks/${phoneTask.taskId}/received`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: phoneTask.leaseId }) });
-    let statusAfterPhoneRecv = await (await fetch(`${baseUrl}/api/integrations/operations/${opId}/status`, { headers: apiHeaders })).json();
-    assert.equal(statusAfterPhoneRecv.stages.OPERATION_ACCOUNT_PHONE.status, 'RECEIVED');
-    assert.equal(statusAfterPhoneRecv.stages.OPERATION_STAGE_O2.status, 'CLAIMED');
-    assert.equal(statusAfterPhoneRecv.status, 'WAITING_DELIVERY');
-
-    // Now O2 receives and completes AFTER PHONE was already queued & received!
+    // Confirm O2 RECEIVED -> PHONE is still PENDING until O2 is COMPLETED
     const o2Recv = await fetch(`${baseUrl}/api/device/tasks/${o2Task.taskId}/received`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: o2Task.leaseId }) });
     assert.equal(o2Recv.status, 200);
-    const o2Comp = await fetch(`${baseUrl}/api/device/tasks/${o2Task.taskId}/completed`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: o2Task.leaseId, result: { status: 'COMPLETED' } }) });
-    assert.equal(o2Comp.status, 200);
+    const beforeO2Comp = await (await fetch(`${baseUrl}/api/integrations/operations/${opId}/status`, { headers: apiHeaders })).json();
+    assert.equal(beforeO2Comp.stages.OPERATION_STAGE_O2.status, 'RECEIVED');
+    assert.equal(beforeO2Comp.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
 
-    // Complete N/S and O1, leave PHONE in RECEIVED -> operation MUST NOT be COMPLETED yet!
+    // Complete N/S, O1, and O2 -> PHONE is unlocked and QUEUED, operation stays WAITING_DELIVERY
     for (const t of [nsTask, o1Task]) {
       await fetch(`${baseUrl}/api/device/tasks/${t.taskId}/received`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: t.leaseId }) });
       await fetch(`${baseUrl}/api/device/tasks/${t.taskId}/completed`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: t.leaseId, result: { status: 'COMPLETED' } }) });
     }
-    const beforePhoneDone = await (await fetch(`${baseUrl}/api/integrations/operations/${opId}/status`, { headers: apiHeaders })).json();
-    assert.equal(beforePhoneDone.status, 'WAITING_DELIVERY');
-    assert.equal(beforePhoneDone.stages.OPERATION_STAGE_O2.status, 'COMPLETED');
-    assert.equal(beforePhoneDone.stages.OPERATION_ACCOUNT_PHONE.status, 'RECEIVED');
+    const o2Comp = await fetch(`${baseUrl}/api/device/tasks/${o2Task.taskId}/completed`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: o2Task.leaseId, result: { status: 'COMPLETED' } }) });
+    assert.equal(o2Comp.status, 200);
 
-    // Now complete PHONE -> operation becomes COMPLETED!
+    const afterO2Comp = await (await fetch(`${baseUrl}/api/integrations/operations/${opId}/status`, { headers: apiHeaders })).json();
+    assert.equal(afterO2Comp.status, 'WAITING_DELIVERY');
+    assert.equal(afterO2Comp.stages.OPERATION_STAGE_O2.status, 'COMPLETED');
+    assert.equal(afterO2Comp.stages.OPERATION_ACCOUNT_PHONE.status, 'QUEUED');
+
+    // Claim, receive, and complete PHONE -> operation becomes COMPLETED!
+    const phoneTask = (await (await fetch(`${baseUrl}/api/device/tasks/next`, { headers: devHeaders })).json()).task;
+    assert.equal(phoneTask.taskType, 'OPERATION_ACCOUNT_PHONE');
+    await fetch(`${baseUrl}/api/device/tasks/${phoneTask.taskId}/received`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: phoneTask.leaseId }) });
     await fetch(`${baseUrl}/api/device/tasks/${phoneTask.taskId}/completed`, { method: 'POST', headers: devHeaders, body: JSON.stringify({ leaseId: phoneTask.leaseId, result: { status: 'COMPLETED' } }) });
+
     const finalStatus = await (await fetch(`${baseUrl}/api/integrations/operations/${opId}/status`, { headers: apiHeaders })).json();
     assert.equal(finalStatus.status, 'COMPLETED');
     assert.equal(finalStatus.delivery_summary.completed, 4);
@@ -367,8 +426,8 @@ test('O2 e PHONE mantêm estados independentes e operação só fica COMPLETED a
   }
 });
 
-test('falha de PHONE não apaga conclusão de O2 e falha de O2 não apaga estado de PHONE', async () => {
-  // Case A: O2 completed, PHONE fails -> O2 stays COMPLETED, PHONE is FAILED
+test('falha de PHONE não apaga conclusão de O2 e falha definitiva de O2 impede execução de PHONE', async () => {
+  // Case A: O2 completed, PHONE unlocked and fails -> O2 stays COMPLETED, PHONE is FAILED
   const h1 = makeFullInMemoryHarness();
   const a1 = h1.addAccount('owner-1', { emolaNumber: '861112233' });
   const owner = { id: 'owner-1', role: 'MERCHANT' };
@@ -380,10 +439,12 @@ test('falha de PHONE não apaga conclusão de O2 e falha de O2 não apaga estado
   const tNS = await h1.deviceTaskService.next(dev);
   const tO1 = await h1.deviceTaskService.next(dev);
   const tO2 = await h1.deviceTaskService.next(dev);
-  const tPhone = await h1.deviceTaskService.next(dev);
+  assert.equal(await h1.deviceTaskService.next(dev), null);
 
   await h1.deviceTaskService.received(dev, tO2);
   await h1.deviceTaskService.completed(dev, { ...tO2, result: { status: 'COMPLETED' } });
+  const tPhone = await h1.deviceTaskService.next(dev);
+  assert.equal(tPhone.taskType, 'OPERATION_ACCOUNT_PHONE');
   await h1.deviceTaskService.received(dev, tPhone);
   await h1.deviceTaskService.failed(dev, { ...tPhone, failureClass: 'DEFINITIVE', reasonCode: 'PHONE_INVALID' });
 
@@ -395,7 +456,7 @@ test('falha de PHONE não apaga conclusão de O2 e falha de O2 não apaga estado
   assert.equal(st1.status, 'FAILED');
   assert.notEqual(tNS.taskId, tO1.taskId);
 
-  // Case B: O2 fails, PHONE keeps its RECEIVED/COMPLETED state independently
+  // Case B: O2 fails definitively -> PHONE is NEVER dispatched or executed, and outbox cancels PHONE
   const h2 = makeFullInMemoryHarness();
   const a2 = h2.addAccount('owner-1', { emolaNumber: '871112233' });
   const op2 = await h2.integrationOperationService.stage1({ user: owner, apiKeyId: a2.keyRecord.id, idempotencyKey: 'b1', body: { N: '1', S: '2' } });
@@ -405,18 +466,19 @@ test('falha de PHONE não apaga conclusão de O2 e falha de O2 não apaga estado
   await h2.deviceTaskService.next(dev2);
   await h2.deviceTaskService.next(dev2);
   const o2_2 = await h2.deviceTaskService.next(dev2);
-  const phone_2 = await h2.deviceTaskService.next(dev2);
+  assert.equal(await h2.deviceTaskService.next(dev2), null);
 
-  await h2.deviceTaskService.received(dev2, phone_2);
   await h2.deviceTaskService.received(dev2, o2_2);
   await h2.deviceTaskService.failed(dev2, { ...o2_2, failureClass: 'DEFINITIVE', reasonCode: 'O2_REJECTED' });
-  // PHONE can still confirm COMPLETED even after O2 failed
-  await h2.deviceTaskService.completed(dev2, { ...phone_2, result: { status: 'COMPLETED' } });
+  await h2.integrationOperationService.reconcileOutbox();
 
   const st2 = await h2.integrationOperationService.status(owner, op2.operation_id);
   assert.equal(st2.stages.OPERATION_STAGE_O2.status, 'FAILED');
-  assert.equal(st2.stages.OPERATION_ACCOUNT_PHONE.status, 'COMPLETED');
+  assert.equal(st2.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
   assert.equal(st2.status, 'FAILED');
+  assert.equal(await h2.deviceTaskService.next(dev2), null);
+  const phoneOutbox = [...h2.outbox.values()].find((o) => o.operation_id === op2.operation_id && o.task_type === 'OPERATION_ACCOUNT_PHONE');
+  assert.equal(phoneOutbox.status, 'CANCELLED');
 });
 
 test('segurança: API Key inválida/revogada, dispositivo revogado, isolamento entre contas e rejeição de seleção livre', async () => {
@@ -481,12 +543,20 @@ test('segurança: API Key inválida/revogada, dispositivo revogado, isolamento e
     });
     assert.equal(crossOp.status, 404);
 
-    // Complete stage-3 for acc1 -> must use acc1's emola_number (861111111), NEVER acc2's (872222222)
+    // Complete stage-3 for acc1 -> complete O2 so PHONE unlocks using acc1's emola_number (861111111), NEVER acc2's (872222222)
     await fetch(`${baseUrl}/api/integrations/operations/${s1.operation_id}/stage-3`, {
       method: 'POST',
       headers: { authorization: `Bearer ${acc1.apiKey}`, 'idempotency-key': 's5', 'content-type': 'application/json' },
       body: JSON.stringify({ O2: '4' })
     });
+    assert.equal([...h.queue._tasks.values()].some((t) => t.taskType === 'OPERATION_ACCOUNT_PHONE'), false);
+    for (let i = 0; i < 3; i += 1) {
+      const next = await (await fetch(`${baseUrl}/api/device/tasks/next`, { headers: { authorization: `Device ${acc1.deviceSecret}` } })).json();
+      if (next.task.taskType === 'OPERATION_STAGE_O2') {
+        await fetch(`${baseUrl}/api/device/tasks/${next.task.taskId}/received`, { method: 'POST', headers: { authorization: `Device ${acc1.deviceSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ leaseId: next.task.leaseId }) });
+        await fetch(`${baseUrl}/api/device/tasks/${next.task.taskId}/completed`, { method: 'POST', headers: { authorization: `Device ${acc1.deviceSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ leaseId: next.task.leaseId, result: { status: 'COMPLETED' } }) });
+      }
+    }
     const phoneTask = [...h.queue._tasks.values()].find((t) => t.taskType === 'OPERATION_ACCOUNT_PHONE');
     assert.equal(phoneTask.instruction.phoneNumber, '861111111');
     assert.equal(phoneTask.ownerId, 'owner-1');
@@ -532,12 +602,12 @@ test('falha entre gravação e encaminhamento recupera via Outbox sem duplicaç�
   const acc = h.addAccount('owner-1', { emolaNumber: '861234567' });
   const owner = { id: 'owner-1', role: 'MERCHANT' };
 
-  // Inject transient enqueue failure for OPERATION_ACCOUNT_PHONE after PG commit
-  let failPhoneOnce = true;
+  // Inject transient enqueue failure for OPERATION_STAGE_O2 after PG commit
+  let failO2Once = true;
   const origEnqueue = h.deviceTaskService.enqueue;
   h.deviceTaskService.enqueue = async (input) => {
-    if (failPhoneOnce && input.taskType === 'OPERATION_ACCOUNT_PHONE') {
-      failPhoneOnce = false;
+    if (failO2Once && input.taskType === 'OPERATION_STAGE_O2') {
+      failO2Once = false;
       throw Object.assign(new Error('redis down'), { statusCode: 503 });
     }
     return origEnqueue(input);
@@ -547,13 +617,27 @@ test('falha entre gravação e encaminhamento recupera via Outbox sem duplicaç�
   await h.integrationOperationService.stage2({ user: owner, operationId: s1.operation_id, idempotencyKey: 'r2', body: { O1: '3' } });
   await assert.rejects(() => h.integrationOperationService.stage3({ user: owner, operationId: s1.operation_id, idempotencyKey: 'r3', body: { O2: '4' } }), /redis down/);
 
-  // O2 was enqueued, PHONE is still PENDING in outbox (NOT lost and NOT marked FAILED)
+  // O2 and PHONE are still PENDING in outbox with progressive backoff (NOT retryDelayMs=0 and NOT marked FAILED)
   const midStatus = await h.integrationOperationService.status(owner, s1.operation_id);
-  assert.equal(midStatus.stages.OPERATION_STAGE_O2.status, 'QUEUED');
+  assert.equal(midStatus.stages.OPERATION_STAGE_O2.status, 'PENDING');
   assert.equal(midStatus.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
-  assert.equal(h.queue._tasks.size, 3);
+  assert.equal(h.queue._tasks.size, 2);
+  const o2Outbox = [...h.outbox.values()].find((o) => o.operation_id === s1.operation_id && o.task_type === 'OPERATION_STAGE_O2');
+  assert.equal(o2Outbox.attempts, 1);
+  assert.equal(o2Outbox.last_retry_delay_ms, 5000);
 
-  // Worker starts/restarts and reconciles Outbox -> dispatches PHONE without duplicating N/S, O1, or O2
+  // Worker before backoff elapses does NOT retry immediately; after backoff elapses it dispatches O2 (and still keeps PHONE PENDING)
+  const earlyWorker = startDeviceTaskWorker({
+    queue: h.queue,
+    deviceTaskService: h.deviceTaskService,
+    integrationOperationService: h.integrationOperationService,
+    intervalMs: 60_000
+  });
+  await earlyWorker.ready;
+  await earlyWorker.stop();
+  assert.equal(h.queue._tasks.size, 2);
+
+  now += 5000;
   const worker = startDeviceTaskWorker({
     queue: h.queue,
     deviceTaskService: h.deviceTaskService,
@@ -563,9 +647,10 @@ test('falha entre gravação e encaminhamento recupera via Outbox sem duplicaç�
   await worker.ready;
   await worker.stop();
 
-  assert.equal(h.queue._tasks.size, 4);
+  assert.equal(h.queue._tasks.size, 3);
   const afterOutbox = await h.integrationOperationService.status(owner, s1.operation_id);
-  assert.equal(afterOutbox.stages.OPERATION_ACCOUNT_PHONE.status, 'QUEUED');
+  assert.equal(afterOutbox.stages.OPERATION_STAGE_O2.status, 'QUEUED');
+  assert.equal(afterOutbox.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
 
   // Now simulate lease expiration + delayed confirmation + maxAttempts limit across worker restart
   const dev = { id: acc.device.id, ownerId: 'owner-1' };

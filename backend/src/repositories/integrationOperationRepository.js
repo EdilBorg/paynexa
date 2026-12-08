@@ -22,6 +22,18 @@ function taskOrderSql(column = 'task_type') {
   END`;
 }
 
+const OUTBOX_PREDECESSOR_READY_SQL = `AND (
+  o.task_type <> 'OPERATION_ACCOUNT_PHONE'
+  OR EXISTS (
+    SELECT 1
+    FROM integration_operation_deliveries d_o2
+    WHERE d_o2.operation_id = o.operation_id
+      AND d_o2.owner_id = o.owner_id
+      AND d_o2.task_type = 'OPERATION_STAGE_O2'
+      AND d_o2.status = 'COMPLETED'
+  )
+)`;
+
 function parseDateFilter(value, endOfDay = false) {
   if (value === undefined || value === null || value === '') return null;
   const raw = String(value).trim();
@@ -187,7 +199,7 @@ function repository(database = pool) {
             taskType: 'OPERATION_STAGE_N_S',
             payload: data
           });
-          const deliveries = await loadDeliveriesTx(client, operationId, ownerId);
+          const deliveries = await loadDeliveriesTx(client, operation.id, ownerId);
           const syncedOperation = await syncOperationFromDeliveries(client, operation, deliveries);
           return { created: syncedOperation };
         });
@@ -266,7 +278,7 @@ function repository(database = pool) {
             }
           }
 
-          const deliveries = await loadDeliveriesTx(client, operationId, ownerId);
+          const deliveries = await loadDeliveriesTx(client, operation.id, ownerId);
           const syncedOperation = await syncOperationFromDeliveries(client, operation, deliveries);
           return { created: syncedOperation };
         });
@@ -312,9 +324,13 @@ function repository(database = pool) {
 
     async listPendingOutboxForOperation(operationId, ownerId) {
       const result = await database.query(
-        `SELECT * FROM integration_delivery_outbox
-         WHERE operation_id = $1 AND owner_id = $2 AND status = 'PENDING'
-         ORDER BY ${taskOrderSql('task_type')} ASC`,
+        `SELECT o.* FROM integration_delivery_outbox o
+         WHERE o.operation_id = $1
+           AND o.owner_id = $2
+           AND o.status = 'PENDING'
+           AND o.payload IS NOT NULL
+           ${OUTBOX_PREDECESSOR_READY_SQL}
+         ORDER BY ${taskOrderSql('o.task_type')} ASC`,
         [operationId, ownerId]
       );
       return result.rows;
@@ -322,9 +338,12 @@ function repository(database = pool) {
 
     async listPendingOutbox(limit = 50) {
       const result = await database.query(
-        `SELECT * FROM integration_delivery_outbox
-         WHERE status = 'PENDING' AND payload IS NOT NULL AND next_attempt_at <= now()
-         ORDER BY next_attempt_at ASC, created_at ASC
+        `SELECT o.* FROM integration_delivery_outbox o
+         WHERE o.status = 'PENDING'
+           AND o.payload IS NOT NULL
+           AND o.next_attempt_at <= now()
+           ${OUTBOX_PREDECESSOR_READY_SQL}
+         ORDER BY o.next_attempt_at ASC, o.created_at ASC
          LIMIT $1`,
         [limit]
       );
@@ -359,6 +378,18 @@ function repository(database = pool) {
         const outbox = outboxResult.rows[0];
         if (!outbox || outbox.status !== 'PENDING') {
           return { operation, alreadyDispatched: true };
+        }
+
+        if (outbox.task_type === 'OPERATION_ACCOUNT_PHONE') {
+          const o2Result = await client.query(
+            `SELECT status FROM integration_operation_deliveries
+             WHERE operation_id = $1 AND owner_id = $2 AND task_type = 'OPERATION_STAGE_O2'
+             FOR SHARE`,
+            [operationId, ownerId]
+          );
+          if (o2Result.rows[0]?.status !== DELIVERY_STATES.COMPLETED) {
+            throw operationError('A tarefa OPERATION_ACCOUNT_PHONE só pode ser despachada após conclusão de OPERATION_STAGE_O2.', 409);
+          }
         }
 
         await client.query(
@@ -495,6 +526,18 @@ function repository(database = pool) {
            WHERE task_id = $1 AND status = 'PENDING'`,
           [delivery.task_id]
         );
+
+        if (delivery.task_type === 'OPERATION_STAGE_O2' && status === DELIVERY_STATES.FAILED) {
+          await client.query(
+            `UPDATE integration_delivery_outbox
+             SET status = 'CANCELLED', payload = NULL, last_error = 'PREDECESSOR_O2_FAILED'
+             WHERE operation_id = $1
+               AND owner_id = $2
+               AND task_type = 'OPERATION_ACCOUNT_PHONE'
+               AND status = 'PENDING'`,
+            [operationId, ownerId]
+          );
+        }
 
         await client.query(
           `INSERT INTO integration_operation_events (operation_id, stage, event_type, from_status, to_status, reason_code, task_id)

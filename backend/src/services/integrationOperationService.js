@@ -1,8 +1,8 @@
 const crypto = require('node:crypto');
 const { decryptOperationalData } = require('../security/operationalDataCrypto');
+const { dispatchOutboxRecord, recordOutboxFailure } = require('./outboxDispatcher');
 const {
   STAGE_STATES,
-  DELIVERY_STATES,
   validateStagePayload,
   operationStatusLabel,
   summarizeDeliveries,
@@ -84,46 +84,12 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
 
   async function dispatchOutboxItem(row) {
     if (!deviceTaskService) return false;
-    const deliveries = await loadDeliveries(row.operation_id, row.owner_id);
-    const existingDelivery = deliveries.find((item) => item.task_id === row.task_id || item.task_type === row.task_type);
-    if (existingDelivery && [DELIVERY_STATES.COMPLETED, DELIVERY_STATES.FAILED].includes(existingDelivery.status)) {
-      await integrationOperationRepository.markOutboxDispatched({
-        outboxId: row.id,
-        operationId: row.operation_id,
-        ownerId: row.owner_id,
-        deviceId: row.device_id,
-        taskId: row.task_id,
-        taskType: row.task_type
-      });
-      return true;
-    }
-
-    if (!row.payload || typeof row.payload !== 'object') {
-      await integrationOperationRepository.cancelOutboxItem?.({
-        outboxId: row.id,
-        reasonMessage: 'OUTBOX_EMPTY_PAYLOAD'
-      });
-      return false;
-    }
-
-    await deviceTaskService.enqueue({
-      taskId: row.task_id,
-      ownerId: row.owner_id,
-      deviceId: row.device_id,
-      operationId: row.operation_id,
-      taskType: row.task_type,
-      instruction: row.payload,
-      fromOutbox: true
+    const outcome = await dispatchOutboxRecord({
+      row,
+      integrationOperationRepository,
+      enqueueTask: (task) => deviceTaskService.enqueue(task)
     });
-    await integrationOperationRepository.markOutboxDispatched({
-      outboxId: row.id,
-      operationId: row.operation_id,
-      ownerId: row.owner_id,
-      deviceId: row.device_id,
-      taskId: row.task_id,
-      taskType: row.task_type
-    });
-    return true;
+    return outcome.dispatched;
   }
 
   async function dispatchPendingForOperation(operationId, ownerId, fallbackTasks = []) {
@@ -134,11 +100,7 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
         try {
           await dispatchOutboxItem(row);
         } catch (error) {
-          await integrationOperationRepository.markOutboxFailed?.({
-            outboxId: row.id,
-            errorMessage: error.message,
-            retryDelayMs: 0
-          }).catch(() => undefined);
+          await recordOutboxFailure(integrationOperationRepository, row, error);
           throw Object.assign(new Error(error.message || 'Fila de entrega temporariamente indisponível; operação guardada para recuperação.'), {
             statusCode: error.statusCode || 503
           });
@@ -230,9 +192,6 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
       const fallbackTasks = [
         { taskId: `${result.existing.id}:${taskType}`, ownerId: result.existing.owner_id, deviceId: result.existing.device_id, operationId: result.existing.id, taskType, instruction: data }
       ];
-      if (stage === 'STAGE_3' && phoneNumber) {
-        fallbackTasks.push({ taskId: `${result.existing.id}:OPERATION_ACCOUNT_PHONE`, ownerId: result.existing.owner_id, deviceId: result.existing.device_id, operationId: result.existing.id, taskType: 'OPERATION_ACCOUNT_PHONE', instruction: { phoneNumber } });
-      }
       await dispatchPendingForOperation(result.existing.id, user.id, fallbackTasks);
       const fresh = (await integrationOperationRepository.getForOwner(result.existing.id, user.id)) || result.existing;
       const deliveries = await loadDeliveries(fresh.id, user.id);
@@ -242,9 +201,6 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
     const fallbackTasks = [
       { taskId: `${result.created.id}:${taskType}`, ownerId: result.created.owner_id, deviceId: result.created.device_id, operationId: result.created.id, taskType, instruction: data }
     ];
-    if (stage === 'STAGE_3' && phoneNumber) {
-      fallbackTasks.push({ taskId: `${result.created.id}:OPERATION_ACCOUNT_PHONE`, ownerId: result.created.owner_id, deviceId: result.created.device_id, operationId: result.created.id, taskType: 'OPERATION_ACCOUNT_PHONE', instruction: { phoneNumber } });
-    }
     await dispatchPendingForOperation(result.created.id, user.id, fallbackTasks);
     const fresh = (await integrationOperationRepository.getForOwner(result.created.id, user.id)) || result.created;
     const deliveries = await loadDeliveries(fresh.id, user.id);
@@ -271,15 +227,11 @@ function createIntegrationOperationService({ integrationOperationRepository, dev
       let failed = 0;
       for (const row of pending) {
         try {
-          await dispatchOutboxItem(row);
-          dispatched += 1;
+          const wasDispatched = await dispatchOutboxItem(row);
+          if (wasDispatched) dispatched += 1;
         } catch (error) {
           failed += 1;
-          await integrationOperationRepository.markOutboxFailed?.({
-            outboxId: row.id,
-            errorMessage: error.message,
-            retryDelayMs: Math.min(5000 * (2 ** Math.min(row.attempts || 0, 4)), 60_000)
-          }).catch(() => undefined);
+          await recordOutboxFailure(integrationOperationRepository, row, error);
         }
       }
       return { processed: pending.length, dispatched, failed };

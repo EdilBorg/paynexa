@@ -4,6 +4,8 @@ const userRepositoryFactory = require('../src/repositories/userRepository');
 const deviceRepositoryFactory = require('../src/repositories/deviceRepository');
 const transactionRepositoryFactory = require('../src/repositories/transactionRepository');
 const integrationOperationRepositoryFactory = require('../src/repositories/integrationOperationRepository');
+const { createIntegrationOperationService } = require('../src/services/integrationOperationService');
+const { calculateOutboxRetryDelayMs } = require('../src/domain/integrationOperationContracts');
 const { createDeviceTaskService } = require('../src/services/deviceTaskService');
 const { createInMemoryDeviceTaskQueue } = require('../src/services/inMemoryDeviceTaskQueue');
 const { createOperationService } = require('../src/services/operationService');
@@ -225,4 +227,257 @@ test('readiness e /health bloqueiam arranque ou estado saudável com PostgreSQL 
   const res = await fetch(`http://127.0.0.1:${server.address().port}/health`);
   assert.equal(res.status, 503);
   assert.deepEqual(await res.json(), { status: 'degraded', database: 'unavailable' });
+});
+
+test('integrationOperationRepository.createStage1 persiste operação, entrega N/S e outbox na transação e faz ROLLBACK em falha', async () => {
+  const okPool = createMockPool((sql) => {
+    if (sql.includes('FROM integration_operation_requests')) return { rows: [] };
+    if (sql.startsWith('INSERT INTO integration_operations')) {
+      return { rows: [{ id: 'op-created-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_STAGE_2', delivery_stage: 'OPERATION_STAGE_N_S', delivery_status: 'PENDING' }] };
+    }
+    if (sql.startsWith('INSERT INTO integration_operation_deliveries')) return { rows: [{ id: 'del-ns-1' }] };
+    if (sql.includes('FROM integration_operation_deliveries')) {
+      return { rows: [{ id: 'del-ns-1', task_id: 'op-created-1:OPERATION_STAGE_N_S', task_type: 'OPERATION_STAGE_N_S', status: 'PENDING', attempt_count: 0 }] };
+    }
+    if (sql.startsWith('UPDATE integration_operations')) {
+      return { rows: [{ id: 'op-created-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_STAGE_2', delivery_stage: 'OPERATION_STAGE_N_S', delivery_status: 'PENDING' }] };
+    }
+    return { rows: [] };
+  });
+
+  const repo = integrationOperationRepositoryFactory(okPool);
+  const created = await repo.createStage1({
+    ownerId: 'owner-1',
+    apiKeyId: 'key-1',
+    deviceId: 'dev-1',
+    idempotencyKey: 'stage1-ok',
+    data: { N: '001', S: '02' },
+    requestFingerprint: Buffer.from('fp-stage1')
+  });
+
+  assert.equal(created.created.id, 'op-created-1');
+  assert.equal(okPool.queries[0].sql, 'BEGIN');
+  assert.equal(okPool.queries.some((q) => q.sql.includes('FROM integration_operation_deliveries') && q.values[0] === 'op-created-1'), true);
+  assert.equal(okPool.queries.some((q) => q.sql.includes('INSERT INTO integration_delivery_outbox')), true);
+  assert.equal(okPool.queries.at(-1).sql, 'COMMIT');
+  assert.equal(okPool.released, true);
+
+  const failPool = createMockPool((sql) => {
+    if (sql.includes('FROM integration_operation_requests')) return { rows: [] };
+    if (sql.startsWith('INSERT INTO integration_operations')) return { rows: [{ id: 'op-fail-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_STAGE_2' }] };
+    if (sql.startsWith('INSERT INTO integration_delivery_outbox')) throw new Error('outbox write failed');
+    if (sql.startsWith('INSERT INTO integration_operation_deliveries')) return { rows: [{ id: 'del-fail-1' }] };
+    return { rows: [] };
+  });
+
+  const failRepo = integrationOperationRepositoryFactory(failPool);
+  await assert.rejects(() => failRepo.createStage1({
+    ownerId: 'owner-1',
+    apiKeyId: 'key-1',
+    deviceId: 'dev-1',
+    idempotencyKey: 'stage1-fail',
+    data: { N: '001', S: '02' },
+    requestFingerprint: Buffer.from('fp-fail')
+  }), /outbox write failed/);
+  assert.equal(failPool.queries[0].sql, 'BEGIN');
+  assert.equal(failPool.queries.at(-1).sql, 'ROLLBACK');
+  assert.equal(failPool.released, true);
+});
+
+test('outbox no repositório exige O2 COMPLETED para PHONE e cancela PHONE se O2 falhar definitivamente', async () => {
+  const pool = createMockPool((sql) => {
+    if (sql.includes('FROM integration_operations WHERE id = $1 AND owner_id = $2 FOR UPDATE')) {
+      return { rows: [{ id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_DELIVERY' }] };
+    }
+    if (sql.includes('FROM integration_delivery_outbox WHERE id = $1')) {
+      return { rows: [{ id: 'out-phone', operation_id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', task_id: 'op-1:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', status: 'PENDING' }] };
+    }
+    if (sql.includes("AND task_type = 'OPERATION_STAGE_O2'")) {
+      return { rows: [{ status: 'QUEUED' }] };
+    }
+    return { rows: [] };
+  });
+
+  const repo = integrationOperationRepositoryFactory(pool);
+  await repo.listPendingOutboxForOperation('op-1', 'owner-1');
+  await repo.listPendingOutbox(25);
+  assert.match(pool.queries[0].sql, /OPERATION_ACCOUNT_PHONE/);
+  assert.match(pool.queries[0].sql, /d_o2\.status = 'COMPLETED'/);
+  assert.match(pool.queries[1].sql, /d_o2\.status = 'COMPLETED'/);
+
+  await assert.rejects(() => repo.markOutboxDispatched({
+    outboxId: 'out-phone',
+    operationId: 'op-1',
+    ownerId: 'owner-1',
+    deviceId: 'dev-1',
+    taskId: 'op-1:OPERATION_ACCOUNT_PHONE'
+  }), { statusCode: 409 });
+
+  const failPool = createMockPool((sql) => {
+    if (sql.includes('FROM integration_operations WHERE id = $1 AND owner_id = $2 FOR UPDATE')) {
+      return { rows: [{ id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', status: 'WAITING_DELIVERY' }] };
+    }
+    if (sql.includes('FROM integration_operation_deliveries') && sql.includes('FOR UPDATE')) {
+      return { rows: [{ id: 'del-o2', operation_id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', task_id: 'op-1:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: 'RECEIVED', attempt_count: 1, active_lease_id: 'lease-1' }] };
+    }
+    if (sql.startsWith('UPDATE integration_operation_deliveries')) {
+      return { rows: [{ id: 'del-o2', task_id: 'op-1:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: 'FAILED', attempt_count: 1 }] };
+    }
+    if (sql.includes('FROM integration_operation_deliveries')) {
+      return {
+        rows: [
+          { id: 'del-o2', task_id: 'op-1:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: 'FAILED', attempt_count: 1 },
+          { id: 'del-phone', task_id: 'op-1:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', status: 'PENDING', attempt_count: 0 }
+        ]
+      };
+    }
+    if (sql.startsWith('UPDATE integration_operations')) {
+      return { rows: [{ id: 'op-1', owner_id: 'owner-1', status: 'FAILED' }] };
+    }
+    return { rows: [] };
+  });
+
+  const failRepo = integrationOperationRepositoryFactory(failPool);
+  const res = await failRepo.recordDeliveryTransition({
+    operationId: 'op-1',
+    ownerId: 'owner-1',
+    deviceId: 'dev-1',
+    taskId: 'op-1:OPERATION_STAGE_O2',
+    taskType: 'OPERATION_STAGE_O2',
+    status: 'FAILED',
+    attemptNumber: 1,
+    leaseId: 'lease-1',
+    reasonCode: 'O2_REJECTED',
+    failureClass: 'DEFINITIVE'
+  });
+  assert.equal(res.operation.status, 'FAILED');
+  assert.equal(
+    failPool.queries.some((q) => q.sql.includes("SET status = 'CANCELLED'") && q.sql.includes("task_type = 'OPERATION_ACCOUNT_PHONE'")),
+    true
+  );
+  assert.equal(failPool.queries.at(-1).sql, 'COMMIT');
+});
+
+test('dispatchPendingForOperation e deviceTaskService.completed usam backoff progressivo e desbloqueiam PHONE somente após O2 COMPLETED', async () => {
+  assert.equal(calculateOutboxRetryDelayMs(0), 5000);
+  assert.equal(calculateOutboxRetryDelayMs(1), 10000);
+  assert.equal(calculateOutboxRetryDelayMs(2), 20000);
+  assert.equal(calculateOutboxRetryDelayMs(3), 40000);
+  assert.equal(calculateOutboxRetryDelayMs(4), 60000);
+  assert.equal(calculateOutboxRetryDelayMs(9), 60000);
+
+  const failedCalls = [];
+  const repo = {
+    async createStage1({ ownerId, deviceId, data }) {
+      return { created: { id: 'op-1', owner_id: ownerId, device_id: deviceId, status: 'WAITING_STAGE_2', operational_data: data } };
+    },
+    async getForOwner(id, ownerId) {
+      return { id, owner_id: ownerId, device_id: 'dev-1', status: 'WAITING_STAGE_2' };
+    },
+    async listDeliveriesForOperation() {
+      return [{ id: 'del-ns', task_id: 'op-1:OPERATION_STAGE_N_S', task_type: 'OPERATION_STAGE_N_S', status: 'PENDING' }];
+    },
+    async listPendingOutboxForOperation() {
+      return [{ id: 'out-ns', operation_id: 'op-1', owner_id: 'owner-1', device_id: 'dev-1', task_id: 'op-1:OPERATION_STAGE_N_S', task_type: 'OPERATION_STAGE_N_S', payload: { N: '1', S: '2' }, attempts: 0 }];
+    },
+    async markOutboxFailed(entry) {
+      failedCalls.push(entry);
+      return entry;
+    }
+  };
+  const service = createIntegrationOperationService({
+    integrationOperationRepository: repo,
+    deviceRepository: { async listForUser() { return [{ id: 'dev-1', status: 'ACTIVE' }]; } },
+    deviceTaskService: { async enqueue() { throw Object.assign(new Error('Redis offline'), { statusCode: 503 }); } },
+    userRepository: { async getSettings() { return { emola_number: '861234567' }; } }
+  });
+
+  await assert.rejects(
+    () => service.stage1({ user: { id: 'owner-1', role: 'MERCHANT' }, apiKeyId: 'key-1', idempotencyKey: 'backoff-1', body: { N: '1', S: '2' } }),
+    /Redis offline/
+  );
+  assert.equal(failedCalls.length, 1);
+  assert.equal(failedCalls[0].retryDelayMs, 5000);
+
+  // deviceTaskService.completed unlocks PHONE after O2 completes, and handles Redis failure with backoff without failing O2 completion
+  const unlockedFailures = [];
+  const queue = createInMemoryDeviceTaskQueue();
+  let failPhone = true;
+  const guardedQueue = {
+    enqueue: async (input) => {
+      if (failPhone && input.taskType === 'OPERATION_ACCOUNT_PHONE') {
+        failPhone = false;
+        throw new Error('redis glitch');
+      }
+      return queue.enqueue(input);
+    },
+    claimNext: (args) => queue.claimNext(args),
+    receive: (args) => queue.receive(args),
+    complete: (args) => queue.complete(args)
+  };
+  let o2Completed = false;
+  let phoneDispatched = false;
+  const devTaskService = createDeviceTaskService({
+    queue: guardedQueue,
+    deviceRepository: { async findForOwner(id, ownerId) { return { id, owner_id: ownerId, status: 'ACTIVE' }; } },
+    transactionRepository: { async findForUser() { return null; } },
+    integrationOperationRepository: {
+      async getForOwner(id, ownerId) { return { id, owner_id: ownerId, status: 'WAITING_DELIVERY' }; },
+      async listDeliveriesForOperation() {
+        return [
+          { id: 'd-o2', task_id: 'op-2:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: o2Completed ? 'COMPLETED' : 'RECEIVED' },
+          { id: 'd-ph', task_id: 'op-2:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', status: phoneDispatched ? 'QUEUED' : 'PENDING' }
+        ];
+      },
+      async recordDeliveryTransition({ taskType, status }) {
+        if (taskType === 'OPERATION_STAGE_O2' && status === 'COMPLETED') o2Completed = true;
+      },
+      async listPendingOutboxForOperation() {
+        if (!o2Completed || phoneDispatched) return [];
+        return [{ id: 'out-ph', operation_id: 'op-2', owner_id: 'owner-1', device_id: 'dev-1', task_id: 'op-2:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', payload: { phoneNumber: '861234567' }, attempts: 1 }];
+      },
+      async markOutboxDispatched() {
+        phoneDispatched = true;
+      },
+      async markOutboxFailed(entry) {
+        unlockedFailures.push(entry);
+      }
+    },
+    auditRepository: { async record() {} }
+  });
+
+  await devTaskService.enqueue({ taskId: 'op-2:OPERATION_STAGE_O2', ownerId: 'owner-1', deviceId: 'dev-1', operationId: 'op-2', taskType: 'OPERATION_STAGE_O2', instruction: { O2: '123' } });
+  const claimedO2 = await devTaskService.next({ id: 'dev-1', ownerId: 'owner-1' });
+  await devTaskService.received({ id: 'dev-1', ownerId: 'owner-1' }, claimedO2);
+  const completedO2 = await devTaskService.completed({ id: 'dev-1', ownerId: 'owner-1' }, { ...claimedO2, result: { status: 'COMPLETED' } });
+  assert.equal(completedO2.status, 'COMPLETED');
+  assert.equal(unlockedFailures.length, 1);
+  assert.equal(unlockedFailures[0].retryDelayMs, 10000);
+  assert.equal(phoneDispatched, false);
+
+  // Subsequent outbox reconciliation dispatches PHONE without duplicating O2
+  const opService = createIntegrationOperationService({
+    integrationOperationRepository: {
+      async listDeliveriesForOperation() {
+        return [
+          { id: 'd-o2', task_id: 'op-2:OPERATION_STAGE_O2', task_type: 'OPERATION_STAGE_O2', status: 'COMPLETED' },
+          { id: 'd-ph', task_id: 'op-2:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', status: phoneDispatched ? 'QUEUED' : 'PENDING' }
+        ];
+      },
+      async listPendingOutbox() {
+        if (phoneDispatched) return [];
+        return [{ id: 'out-ph', operation_id: 'op-2', owner_id: 'owner-1', device_id: 'dev-1', task_id: 'op-2:OPERATION_ACCOUNT_PHONE', task_type: 'OPERATION_ACCOUNT_PHONE', payload: { phoneNumber: '861234567' }, attempts: 2 }];
+      },
+      async markOutboxDispatched() {
+        phoneDispatched = true;
+      }
+    },
+    deviceRepository: { async listForUser() { return []; } },
+    deviceTaskService: devTaskService,
+    userRepository: { async getSettings() { return {}; } }
+  });
+  const rec = await opService.reconcileOutbox();
+  assert.equal(rec.dispatched, 1);
+  assert.equal(phoneDispatched, true);
+  assert.equal(queue._tasks.size, 2);
 });

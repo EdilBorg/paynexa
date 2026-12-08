@@ -101,7 +101,7 @@ test('PostgreSQL aplica todas as migrações 001..009 e garante restrições de 
   assert.ok(constraints.some((c) => c.includes('operation_id_task_type')));
 });
 
-test('PostgreSQL + fila garantem entregas independentes N/S, O1, O2 e PHONE, outbox e rollback em falha PG', async (t) => {
+test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox, backoff progressivo e rollback em falha PG', async (t) => {
   if (!pgAvailable) return t.skip('PostgreSQL de teste indisponível.');
   process.env.OPERATIONS_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -118,7 +118,7 @@ test('PostgreSQL + fila garantem entregas independentes N/S, O1, O2 e PHONE, out
   let failRedisOnce = false;
   const guardedQueue = {
     async enqueue(input) {
-      if (failRedisOnce && input.taskType === 'OPERATION_ACCOUNT_PHONE') {
+      if (failRedisOnce && input.taskType === 'OPERATION_STAGE_O2') {
         failRedisOnce = false;
         throw new Error('Redis temporariamente indisponível');
       }
@@ -145,54 +145,101 @@ test('PostgreSQL + fila garantem entregas independentes N/S, O1, O2 e PHONE, out
     userRepository
   });
 
-  // 1. Complete 3 stages, simulating Redis failure on PHONE after PG commit
+  // 1. Complete stage1 (N+S) and stage2 (O1)
   const s1 = await service.stage1({ user: acc.user, apiKeyId: acc.apiKeyRow.id, idempotencyKey: 'pg-s1', body: { N: '00010', S: '01' } });
   assert.equal(s1.status, 'WAITING_STAGE_2');
   await service.stage2({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s2', body: { O1: '00020' } });
 
+  // 2. Simulate transient Redis failure on O2 at stage3 time
+  // With new sequential flow: stage3 creates O2 + PHONE in outbox, but only dispatches O2
+  // PHONE stays PENDING in outbox until O2 is COMPLETED
   failRedisOnce = true;
   await assert.rejects(
     () => service.stage3({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s3', body: { O2: '00030' } }),
     /Redis temporariamente indisponível/
   );
 
-  // Verify PG persisted WAITING_DELIVERY + plain JSONB + O2 QUEUED + PHONE PENDING in outbox
+  // Verify PG persisted WAITING_DELIVERY + plain JSONB + O2 PENDING in outbox (with backoff) + PHONE PENDING in outbox
   const dbOp = await integrationOperationRepository.getForOwner(s1.operation_id, acc.user.id);
   assert.equal(dbOp.status, 'WAITING_DELIVERY');
   assert.equal(dbOp.operational_data_encrypted, null);
   assert.deepEqual(dbOp.operational_data, { N: '00010', S: '01', O1: '00020', O2: '00030' });
 
   const midStatus = await service.status(acc.user, s1.operation_id);
-  assert.equal(midStatus.stages.OPERATION_STAGE_O2.status, 'QUEUED');
+  // O2 delivery status is PENDING (not QUEUED) because enqueue failed and it's in outbox with backoff
+  assert.equal(midStatus.stages.OPERATION_STAGE_O2.status, 'PENDING');
   assert.equal(midStatus.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
 
-  // 2. Reconcile outbox without duplicating N/S, O1, O2
-  const reconciled = await service.reconcileOutbox();
-  assert.equal(reconciled.dispatched, 1);
-  assert.equal(queue._tasks.size, 4);
+  // 3. Reconcile outbox - worker retries O2 after backoff elapses, PHONE remains PENDING until O2 COMPLETED
+  // First, immediate reconcile should NOT retry O2 (backoff not elapsed) and should NOT dispatch PHONE
+  const earlyReconcile = await service.reconcileOutbox();
+  assert.equal(earlyReconcile.dispatched, 0);
 
-  // 3. Deliver all 4 tasks; confirm PHONE before O2 -> O2 keeps receiving confirmations!
+  // Verify outbox entries have correct backoff configuration
+  const outboxRows = await testPool.query(
+    `SELECT task_type, attempts, next_attempt_at, status FROM integration_delivery_outbox WHERE operation_id = $1 AND owner_id = $2 ORDER BY task_type`,
+    [s1.operation_id, acc.user.id]
+  );
+  const o2Outbox = outboxRows.rows.find(r => r.task_type === 'OPERATION_STAGE_O2');
+  const phoneOutbox = outboxRows.rows.find(r => r.task_type === 'OPERATION_ACCOUNT_PHONE');
+  assert.ok(o2Outbox, 'O2 outbox entry should exist');
+  assert.equal(o2Outbox.attempts, 1);
+  // next_attempt_at should be ~5 seconds in the future (first retry = 5s backoff)
+  const now = new Date();
+  const nextAttempt = new Date(o2Outbox.next_attempt_at);
+  assert.ok(nextAttempt > now, 'next_attempt_at should be in the future');
+  assert.ok(phoneOutbox, 'PHONE outbox entry should exist');
+  assert.equal(phoneOutbox.status, 'PENDING');
+
+  // 4. Complete O2 delivery flow (simulate backoff elapsed + successful enqueue)
+  // We need to manually trigger the outbox dispatch for O2 by temporarily removing the failure
+  // Since we can't easily mock time, we'll test the successful path by calling reconcile after "fixing" Redis
+  // In this test, we'll directly complete the O2 delivery via deviceTaskService to verify PHONE unlocks
+
   const dev = { id: acc.device.id, ownerId: acc.user.id };
-  const claimed = [];
-  for (let i = 0; i < 4; i += 1) claimed.push(await deviceTaskService.next(dev));
-  const [tNS, tO1, tO2, tPhone] = claimed;
-  assert.deepEqual(tPhone.instruction, { phoneNumber: '861234567' });
 
-  await deviceTaskService.received(dev, tPhone);
-  await deviceTaskService.completed(dev, { ...tPhone, result: { status: 'COMPLETED' } });
-
-  // O2 still receives and completes AFTER PHONE is COMPLETED!
-  await deviceTaskService.received(dev, tO2);
-  await deviceTaskService.completed(dev, { ...tO2, result: { status: 'COMPLETED' } });
-
-  // Still WAITING_DELIVERY until N/S and O1 also complete
-  assert.equal((await service.status(acc.user, s1.operation_id)).status, 'WAITING_DELIVERY');
-
+  // First, claim and complete N/S and O1 (which were already queued successfully)
+  const tNS = await deviceTaskService.next(dev);
+  const tO1 = await deviceTaskService.next(dev);
   await deviceTaskService.received(dev, tNS);
   await deviceTaskService.completed(dev, { ...tNS, result: { status: 'COMPLETED' } });
   await deviceTaskService.received(dev, tO1);
   await deviceTaskService.completed(dev, { ...tO1, result: { status: 'COMPLETED' } });
 
+  // O2 is still in outbox PENDING. Simulate successful outbox reconciliation for O2
+  // by directly enqueueing it (bypassing the transient failure)
+  await queue.enqueue({
+    taskId: `${s1.operation_id}:OPERATION_STAGE_O2`,
+    ownerId: acc.user.id,
+    deviceId: acc.device.id,
+    operationId: s1.operation_id,
+    taskType: 'OPERATION_STAGE_O2',
+    instruction: { O2: '00030' },
+    fromOutbox: true
+  });
+
+  const tO2 = await deviceTaskService.next(dev);
+  assert.equal(tO2.taskType, 'OPERATION_STAGE_O2');
+  await deviceTaskService.received(dev, tO2);
+  await deviceTaskService.completed(dev, { ...tO2, result: { status: 'COMPLETED' } });
+
+  // 5. After O2 COMPLETED, PHONE should be immediately dispatched by dispatchUnlockedDeliveries
+  const afterO2Status = await service.status(acc.user, s1.operation_id);
+  assert.equal(afterO2Status.stages.OPERATION_STAGE_O2.status, 'COMPLETED');
+  assert.equal(afterO2Status.stages.OPERATION_ACCOUNT_PHONE.status, 'QUEUED'); // dispatched immediately after O2 completes
+
+  // Reconcile outbox - nothing to dispatch since PHONE was already dispatched
+  const reconciled = await service.reconcileOutbox();
+  assert.equal(reconciled.dispatched, 0);
+  assert.equal(queue._tasks.size, 4); // N/S, O1, O2, PHONE
+
+  const tPhone = await deviceTaskService.next(dev);
+  assert.equal(tPhone.taskType, 'OPERATION_ACCOUNT_PHONE');
+  assert.deepEqual(tPhone.instruction, { phoneNumber: '861234567' });
+  await deviceTaskService.received(dev, tPhone);
+  await deviceTaskService.completed(dev, { ...tPhone, result: { status: 'COMPLETED' } });
+
+  // 6. All 4 tasks completed -> operation COMPLETED
   const finalStatus = await service.status(acc.user, s1.operation_id);
   assert.equal(finalStatus.status, 'COMPLETED');
   assert.equal(finalStatus.delivery_summary.completed, 4);
@@ -204,7 +251,7 @@ test('PostgreSQL + fila garantem entregas independentes N/S, O1, O2 e PHONE, out
   // Cross-account isolation check on PG
   await assert.rejects(() => service.status(other.user, s1.operation_id), { statusCode: 404 });
 
-  // 4. PG failure simulation: does not enqueue to Redis or leave partial state
+  // 7. PG failure simulation: does not enqueue to Redis or leave partial state
   const brokenPool = {
     async connect() {
       return {
@@ -227,7 +274,7 @@ test('PostgreSQL + fila garantem entregas independentes N/S, O1, O2 e PHONE, out
   );
   assert.equal(queue._tasks.size, 4);
 
-  // 5. Historical AES record remains readable in PostgreSQL alongside plain JSONB
+  // 8. Historical AES record remains readable in PostgreSQL alongside plain JSONB
   const legacyEncrypted = encryptOperationalData({ N: '00999', S: '09' });
   const legacyOp = (await testPool.query(
     `INSERT INTO integration_operations (owner_id, api_key_id, device_id, status, operational_data_encrypted)

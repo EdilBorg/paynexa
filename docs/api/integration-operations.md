@@ -95,11 +95,11 @@ POST /api/integrations/operations/{operation_id}/stage-3
 {"O2":"mensagem O2"}
 ```
 
-A operação tem de estar em `WAITING_STAGE_3` e passa a `WAITING_DELIVERY` (aguarda confirmação efetiva das entregas pelo Android). **Enfileirar `O2` não conclui a operação**: o servidor cria duas entregas finais independentes — `OPERATION_STAGE_O2` e `OPERATION_ACCOUNT_PHONE` (com o número e-Mola guardado nas definições da conta proprietária da API Key; o cliente não envia nem escolhe esse número).
+A operação tem de estar em `WAITING_STAGE_3` e passa a `WAITING_DELIVERY` (aguarda confirmação efetiva das entregas pelo Android). **Enfileirar `O2` não conclui a operação**: o servidor regista `OPERATION_STAGE_O2` e `OPERATION_ACCOUNT_PHONE` (com o número e-Mola guardado nas definições da conta proprietária da API Key; o cliente não envia nem escolhe esse número), mas despacha primeiro `OPERATION_STAGE_O2`. `OPERATION_ACCOUNT_PHONE` permanece em estado `PENDING` na outbox e só fica elegível para despacho ao Android depois de o dispositivo confirmar `OPERATION_STAGE_O2` como `COMPLETED` (se `O2` falhar definitivamente, `PHONE` não é executada).
 
 A operação só passa a `COMPLETED` quando todas as quatro tarefas obrigatórias (`OPERATION_STAGE_N_S`, `OPERATION_STAGE_O1`, `OPERATION_STAGE_O2` e `OPERATION_ACCOUNT_PHONE`) forem confirmadas como `COMPLETED` pelo dispositivo Android. Se alguma falhar definitivamente, a operação transita para `FAILED`, preservando o estado individual das restantes entregas em `deliveries` e `stages`.
 
-Exemplo de resposta após `stage-3` (ainda em `WAITING_DELIVERY` enquanto as quatro tarefas aguardam execução e confirmação do Android):
+Exemplo de resposta imediatamente após `stage-3` (com `O2` já encaminhada para a fila e `PHONE` ainda `PENDING` a aguardar a conclusão de `O2`):
 
 ```json
 {
@@ -116,8 +116,8 @@ Exemplo de resposta após `stage-3` (ainda em `WAITING_DELIVERY` enquanto as qua
   "delivery_summary": {
     "total_expected": 4,
     "created": 4,
-    "pending": 0,
-    "queued": 4,
+    "pending": 1,
+    "queued": 3,
     "claimed": 0,
     "received_by_device": 0,
     "retrying": 0,
