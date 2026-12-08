@@ -1,5 +1,18 @@
 const { DELIVERY_STATES, calculateOutboxRetryDelayMs } = require('../domain/integrationOperationContracts');
 
+function getPredecessorTaskType(taskType) {
+  switch (taskType) {
+    case 'OPERATION_STAGE_O1':
+      return 'OPERATION_STAGE_N_S';
+    case 'OPERATION_STAGE_O2':
+      return 'OPERATION_STAGE_O1';
+    case 'OPERATION_ACCOUNT_PHONE':
+      return 'OPERATION_STAGE_O2';
+    default:
+      return null;
+  }
+}
+
 async function dispatchOutboxRecord({
   row,
   integrationOperationRepository,
@@ -22,17 +35,18 @@ async function dispatchOutboxRecord({
     return { dispatched: true, reason: 'ALREADY_TERMINAL' };
   }
 
-  if (row.task_type === 'OPERATION_ACCOUNT_PHONE') {
-    const o2Delivery = deliveries.find((item) => item.task_type === 'OPERATION_STAGE_O2');
-    if (o2Delivery?.status === DELIVERY_STATES.FAILED) {
+  const predecessorTaskType = getPredecessorTaskType(row.task_type);
+  if (predecessorTaskType) {
+    const predecessorDelivery = deliveries.find((item) => item.task_type === predecessorTaskType);
+    if (predecessorDelivery?.status === DELIVERY_STATES.FAILED) {
       await integrationOperationRepository.cancelOutboxItem?.({
         outboxId: row.id,
-        reasonMessage: 'PREDECESSOR_O2_FAILED'
+        reasonMessage: `PREDECESSOR_${predecessorTaskType}_FAILED`
       });
       return { dispatched: false, reason: 'PREDECESSOR_FAILED' };
     }
-    if (!o2Delivery || o2Delivery.status !== DELIVERY_STATES.COMPLETED) {
-      return { dispatched: false, reason: 'WAITING_FOR_O2' };
+    if (!predecessorDelivery || predecessorDelivery.status !== DELIVERY_STATES.COMPLETED) {
+      return { dispatched: false, reason: `WAITING_FOR_${predecessorTaskType}` };
     }
   }
 

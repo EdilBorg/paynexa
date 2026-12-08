@@ -23,14 +23,39 @@ function taskOrderSql(column = 'task_type') {
 }
 
 const OUTBOX_PREDECESSOR_READY_SQL = `AND (
-  o.task_type <> 'OPERATION_ACCOUNT_PHONE'
-  OR EXISTS (
-    SELECT 1
-    FROM integration_operation_deliveries d_o2
-    WHERE d_o2.operation_id = o.operation_id
-      AND d_o2.owner_id = o.owner_id
-      AND d_o2.task_type = 'OPERATION_STAGE_O2'
-      AND d_o2.status = 'COMPLETED'
+  o.task_type = 'OPERATION_STAGE_N_S'
+  OR (
+    o.task_type = 'OPERATION_STAGE_O1'
+    AND EXISTS (
+      SELECT 1
+      FROM integration_operation_deliveries d_ns
+      WHERE d_ns.operation_id = o.operation_id
+        AND d_ns.owner_id = o.owner_id
+        AND d_ns.task_type = 'OPERATION_STAGE_N_S'
+        AND d_ns.status = 'COMPLETED'
+    )
+  )
+  OR (
+    o.task_type = 'OPERATION_STAGE_O2'
+    AND EXISTS (
+      SELECT 1
+      FROM integration_operation_deliveries d_o1
+      WHERE d_o1.operation_id = o.operation_id
+        AND d_o1.owner_id = o.owner_id
+        AND d_o1.task_type = 'OPERATION_STAGE_O1'
+        AND d_o1.status = 'COMPLETED'
+    )
+  )
+  OR (
+    o.task_type = 'OPERATION_ACCOUNT_PHONE'
+    AND EXISTS (
+      SELECT 1
+      FROM integration_operation_deliveries d_o2
+      WHERE d_o2.operation_id = o.operation_id
+        AND d_o2.owner_id = o.owner_id
+        AND d_o2.task_type = 'OPERATION_STAGE_O2'
+        AND d_o2.status = 'COMPLETED'
+    )
   )
 )`;
 
@@ -380,7 +405,27 @@ function repository(database = pool) {
           return { operation, alreadyDispatched: true };
         }
 
-        if (outbox.task_type === 'OPERATION_ACCOUNT_PHONE') {
+        if (outbox.task_type === 'OPERATION_STAGE_O1') {
+          const nsResult = await client.query(
+            `SELECT status FROM integration_operation_deliveries
+             WHERE operation_id = $1 AND owner_id = $2 AND task_type = 'OPERATION_STAGE_N_S'
+             FOR SHARE`,
+            [operationId, ownerId]
+          );
+          if (nsResult.rows[0]?.status !== DELIVERY_STATES.COMPLETED) {
+            throw operationError('A tarefa OPERATION_STAGE_O1 só pode ser despachada após conclusão de OPERATION_STAGE_N_S.', 409);
+          }
+        } else if (outbox.task_type === 'OPERATION_STAGE_O2') {
+          const o1Result = await client.query(
+            `SELECT status FROM integration_operation_deliveries
+             WHERE operation_id = $1 AND owner_id = $2 AND task_type = 'OPERATION_STAGE_O1'
+             FOR SHARE`,
+            [operationId, ownerId]
+          );
+          if (o1Result.rows[0]?.status !== DELIVERY_STATES.COMPLETED) {
+            throw operationError('A tarefa OPERATION_STAGE_O2 só pode ser despachada após conclusão de OPERATION_STAGE_O1.', 409);
+          }
+        } else if (outbox.task_type === 'OPERATION_ACCOUNT_PHONE') {
           const o2Result = await client.query(
             `SELECT status FROM integration_operation_deliveries
              WHERE operation_id = $1 AND owner_id = $2 AND task_type = 'OPERATION_STAGE_O2'

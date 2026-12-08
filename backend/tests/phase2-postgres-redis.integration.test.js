@@ -150,9 +150,18 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   assert.equal(s1.status, 'WAITING_STAGE_2');
   await service.stage2({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s2', body: { O1: '00020' } });
 
-  // 2. Simulate transient Redis failure on O2 at stage3 time
-  // With new sequential flow: stage3 creates O2 + PHONE in outbox, but only dispatches O2
-  // PHONE stays PENDING in outbox until O2 is COMPLETED
+  // 2. Complete N/S and O1 via device so O2 becomes eligible for outbox dispatch
+  const dev = { id: acc.device.id, ownerId: acc.user.id };
+  const tNS = await deviceTaskService.next(dev);
+  await deviceTaskService.received(dev, tNS);
+  await deviceTaskService.completed(dev, { ...tNS, result: { status: 'COMPLETED' } });
+  const tO1 = await deviceTaskService.next(dev);
+  await deviceTaskService.received(dev, tO1);
+  await deviceTaskService.completed(dev, { ...tO1, result: { status: 'COMPLETED' } });
+
+  // 3. Now submit stage3 - this creates O2 and PHONE in outbox
+  // O2 is eligible for dispatch (O1 is COMPLETED), so dispatchPendingForOperation will try to enqueue it
+  // Simulate transient Redis failure on O2 at stage3 time
   failRedisOnce = true;
   await assert.rejects(
     () => service.stage3({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s3', body: { O2: '00030' } }),
@@ -170,11 +179,6 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   assert.equal(midStatus.stages.OPERATION_STAGE_O2.status, 'PENDING');
   assert.equal(midStatus.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
 
-  // 3. Reconcile outbox - worker retries O2 after backoff elapses, PHONE remains PENDING until O2 COMPLETED
-  // First, immediate reconcile should NOT retry O2 (backoff not elapsed) and should NOT dispatch PHONE
-  const earlyReconcile = await service.reconcileOutbox();
-  assert.equal(earlyReconcile.dispatched, 0);
-
   // Verify outbox entries have correct backoff configuration
   const outboxRows = await testPool.query(
     `SELECT task_type, attempts, next_attempt_at, status FROM integration_delivery_outbox WHERE operation_id = $1 AND owner_id = $2 ORDER BY task_type`,
@@ -191,23 +195,13 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   assert.ok(phoneOutbox, 'PHONE outbox entry should exist');
   assert.equal(phoneOutbox.status, 'PENDING');
 
-  // 4. Complete O2 delivery flow (simulate backoff elapsed + successful enqueue)
-  // We need to manually trigger the outbox dispatch for O2 by temporarily removing the failure
-  // Since we can't easily mock time, we'll test the successful path by calling reconcile after "fixing" Redis
-  // In this test, we'll directly complete the O2 delivery via deviceTaskService to verify PHONE unlocks
+  // 4. Reconcile outbox - worker retries O2 after backoff elapses, PHONE remains PENDING until O2 COMPLETED
+  // First, immediate reconcile should NOT retry O2 (backoff not elapsed) and should NOT dispatch PHONE
+  const earlyReconcile = await service.reconcileOutbox();
+  assert.equal(earlyReconcile.dispatched, 0);
 
-  const dev = { id: acc.device.id, ownerId: acc.user.id };
-
-  // First, claim and complete N/S and O1 (which were already queued successfully)
-  const tNS = await deviceTaskService.next(dev);
-  const tO1 = await deviceTaskService.next(dev);
-  await deviceTaskService.received(dev, tNS);
-  await deviceTaskService.completed(dev, { ...tNS, result: { status: 'COMPLETED' } });
-  await deviceTaskService.received(dev, tO1);
-  await deviceTaskService.completed(dev, { ...tO1, result: { status: 'COMPLETED' } });
-
-  // O2 is still in outbox PENDING. Simulate successful outbox reconciliation for O2
-  // by directly enqueueing it (bypassing the transient failure)
+  // 5. After backoff elapses, reconcile again - O2 should dispatch successfully
+  // Since we can't easily mock time, we'll directly enqueue O2 (bypassing the transient failure)
   await queue.enqueue({
     taskId: `${s1.operation_id}:OPERATION_STAGE_O2`,
     ownerId: acc.user.id,
@@ -223,7 +217,7 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   await deviceTaskService.received(dev, tO2);
   await deviceTaskService.completed(dev, { ...tO2, result: { status: 'COMPLETED' } });
 
-  // 5. After O2 COMPLETED, PHONE should be immediately dispatched by dispatchUnlockedDeliveries
+  // 6. After O2 COMPLETED, PHONE should be immediately dispatched by dispatchUnlockedDeliveries
   const afterO2Status = await service.status(acc.user, s1.operation_id);
   assert.equal(afterO2Status.stages.OPERATION_STAGE_O2.status, 'COMPLETED');
   assert.equal(afterO2Status.stages.OPERATION_ACCOUNT_PHONE.status, 'QUEUED'); // dispatched immediately after O2 completes
@@ -239,7 +233,7 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   await deviceTaskService.received(dev, tPhone);
   await deviceTaskService.completed(dev, { ...tPhone, result: { status: 'COMPLETED' } });
 
-  // 6. All 4 tasks completed -> operation COMPLETED
+  // 7. All 4 tasks completed -> operation COMPLETED
   const finalStatus = await service.status(acc.user, s1.operation_id);
   assert.equal(finalStatus.status, 'COMPLETED');
   assert.equal(finalStatus.delivery_summary.completed, 4);
@@ -251,7 +245,7 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   // Cross-account isolation check on PG
   await assert.rejects(() => service.status(other.user, s1.operation_id), { statusCode: 404 });
 
-  // 7. PG failure simulation: does not enqueue to Redis or leave partial state
+  // 8. PG failure simulation: does not enqueue to Redis or leave partial state
   const brokenPool = {
     async connect() {
       return {
@@ -274,7 +268,7 @@ test('PostgreSQL + fila garantem fluxo sequencial N/S, O1, O2, PHONE com outbox,
   );
   assert.equal(queue._tasks.size, 4);
 
-  // 8. Historical AES record remains readable in PostgreSQL alongside plain JSONB
+  // 9. Historical AES record remains readable in PostgreSQL alongside plain JSONB
   const legacyEncrypted = encryptOperationalData({ N: '00999', S: '09' });
   const legacyOp = (await testPool.query(
     `INSERT INTO integration_operations (owner_id, api_key_id, device_id, status, operational_data_encrypted)
