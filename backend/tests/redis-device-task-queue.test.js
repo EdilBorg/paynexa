@@ -14,7 +14,31 @@ class FakeRedis {
   zrem(key, member) { this.zsets.get(key)?.delete(member); return Promise.resolve(1); }
   zrangebyscore(key, min, max, _limit, _offset, count) { const low = min === '-inf' ? -Infinity : Number(min); const high = max === '+inf' ? Infinity : Number(max); const values = [...(this.zsets.get(key) || new Map())].filter(([, score]) => score >= low && score <= high).sort((a, b) => a[1] - b[1]).slice(0, count).map(([member]) => member); return Promise.resolve(values); }
   set(key, value, _px, _ttl, nx) { this.cleanup(key); if (nx === 'NX' && this.values.has(key)) return Promise.resolve(null); this.values.set(key, value); return Promise.resolve('OK'); }
-  eval(script, _keysCount, key, token) { if (this.values.get(key) !== token) return Promise.resolve(0); if (script.includes('pexpire')) { this.expirations.set(key, Date.now() + 5000); return Promise.resolve(1); } this.values.delete(key); this.expirations.delete(key); return Promise.resolve(1); }
+  eval(script, keysCount, ...args) {
+    if (script.includes("redis.call('EXISTS', KEYS[1])")) {
+      const [taskKey, availableKey, payload, status, availableAt, _ttl, taskId] = args;
+      this.cleanup(taskKey);
+      if (this.hashes.has(taskKey)) {
+        const current = this.hashes.get(taskKey);
+        return Promise.resolve(Object.entries(current).flat());
+      }
+      this.hset(taskKey, {
+        payload,
+        status,
+        attemptNumber: '0',
+        leaseId: '',
+        lastLeaseId: '',
+        leaseExpiresAt: '0',
+        availableAt
+      });
+      this.zadd(availableKey, availableAt, taskId);
+      return Promise.resolve(null);
+    }
+    const [key, token] = args;
+    if (this.values.get(key) !== token) return Promise.resolve(0);
+    if (script.includes('pexpire')) { this.expirations.set(key, Date.now() + 5000); return Promise.resolve(1); }
+    this.values.delete(key); this.expirations.delete(key); return Promise.resolve(1);
+  }
   scan(_cursor, _match, pattern) { return Promise.resolve(['0', [...this.zsets.keys()].filter((key) => key.startsWith(pattern.replace('*', '')))]); }
   multi() { const commands = []; const pipeline = {}; for (const name of ['hset', 'expire', 'zadd', 'zrem', 'del']) { pipeline[name] = (...args) => { commands.push(() => this[name](...args)); return pipeline; }; } pipeline.exec = async () => Promise.all(commands.map((command) => command())); return pipeline; }
   ping() { return Promise.resolve('PONG'); }

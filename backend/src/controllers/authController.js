@@ -5,17 +5,30 @@ const { validateRegistration } = require('../security/validation');
 function controller({ userRepository, auditRepository }) {
   return {
     async register(request, response, next) {
+      let values;
       try {
-        const { name, email, password } = validateRegistration(request.body);
-        const passwordHash = await hashPassword(password);
-        const user = await userRepository.create({ name, email, passwordHash });
-        await auditRepository.record({ actorUserId: user.id, targetUserId: user.id, action: 'REGISTER', entityType: 'USER' });
+        values = validateRegistration(request.body);
+      } catch (error) {
+        error.statusCode = 400;
+        error.message = error.message || 'Dados de registo inválidos.';
+        return next(error);
+      }
+      try {
+        const passwordHash = await hashPassword(values.password);
+        const user = typeof userRepository.createWithAudit === 'function'
+          ? await userRepository.createWithAudit({
+            name: values.name,
+            email: values.email,
+            passwordHash,
+            audit: { actorUserId: 'SELF', targetUserId: 'SELF', action: 'REGISTER', entityType: 'USER' }
+          })
+          : await (async () => {
+            const created = await userRepository.create({ name: values.name, email: values.email, passwordHash });
+            await auditRepository.record({ actorUserId: created.id, targetUserId: created.id, action: 'REGISTER', entityType: 'USER' });
+            return created;
+          })();
         return response.status(201).json({ user: publicUser(user) });
       } catch (error) {
-        if (!error.code) {
-          error.statusCode = 400;
-          error.message = error.message || 'Dados de registo inválidos.';
-        }
         return next(error);
       }
     },

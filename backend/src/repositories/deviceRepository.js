@@ -25,11 +25,14 @@ function repository(client = pool) {
     },
     async updateForUser(id, user, changes) {
       const values = [changes.displayName, id]; const scope = user.role === 'ADMIN' ? '' : ' AND owner_id = $3'; if (user.role !== 'ADMIN') values.push(user.id);
-      const result = await client.query(`UPDATE devices SET display_name = $1 WHERE id = $2${scope} RETURNING *`, values); return result.rows[0] || null;
+      const result = await client.query(`UPDATE devices SET display_name = $1, updated_at = now() WHERE id = $2${scope} RETURNING *`, values); return result.rows[0] || null;
     },
     async revokeForUser(id, user) {
       const values = ['REVOKED', id]; const scope = user.role === 'ADMIN' ? '' : ' AND owner_id = $3'; if (user.role !== 'ADMIN') values.push(user.id);
-      const result = await client.query(`UPDATE devices SET status = $1 WHERE id = $2${scope} RETURNING *`, values); return result.rows[0] || null;
+      const result = await client.query(`UPDATE devices SET status = $1, updated_at = now() WHERE id = $2${scope} RETURNING *`, values); return result.rows[0] || null;
+    },
+    async touchLastSeen(id) {
+      await client.query("UPDATE devices SET last_seen_at = now() WHERE id = $1 AND status = 'ACTIVE'", [id]);
     }
   };
 }

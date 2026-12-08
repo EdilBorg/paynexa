@@ -16,10 +16,19 @@ test('rejeita campos adicionais e valores fora do contrato', () => {
 });
 
 test('máquina de estados aceita apenas a sequência definida', () => {
-  assert.deepEqual(STAGE_STATES, { WAITING_STAGE_1: 'WAITING_STAGE_1', WAITING_STAGE_2: 'WAITING_STAGE_2', WAITING_STAGE_3: 'WAITING_STAGE_3', COMPLETED: 'COMPLETED', FAILED: 'FAILED' });
+  assert.deepEqual(STAGE_STATES, {
+    WAITING_STAGE_1: 'WAITING_STAGE_1',
+    WAITING_STAGE_2: 'WAITING_STAGE_2',
+    WAITING_STAGE_3: 'WAITING_STAGE_3',
+    WAITING_DELIVERY: 'WAITING_DELIVERY',
+    COMPLETED: 'COMPLETED',
+    FAILED: 'FAILED'
+  });
   assert.doesNotThrow(() => assertStageTransition('WAITING_STAGE_1', 'WAITING_STAGE_2'));
   assert.doesNotThrow(() => assertStageTransition('WAITING_STAGE_2', 'WAITING_STAGE_3'));
-  assert.doesNotThrow(() => assertStageTransition('WAITING_STAGE_3', 'COMPLETED'));
+  assert.doesNotThrow(() => assertStageTransition('WAITING_STAGE_3', 'WAITING_DELIVERY'));
+  assert.doesNotThrow(() => assertStageTransition('WAITING_DELIVERY', 'COMPLETED'));
   assert.throws(() => assertStageTransition('WAITING_STAGE_1', 'COMPLETED'), /não permitida/i);
+  assert.throws(() => assertStageTransition('WAITING_STAGE_3', 'COMPLETED'), /não permitida/i);
   assert.throws(() => assertStageTransition('COMPLETED', 'WAITING_STAGE_2'), /não permitida/i);
 });

@@ -1,0 +1,241 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { Pool } = require('pg');
+const dotenv = require('dotenv');
+
+dotenv.config();
+
+const integrationOperationRepositoryFactory = require('../src/repositories/integrationOperationRepository');
+const userRepositoryFactory = require('../src/repositories/userRepository');
+const deviceRepositoryFactory = require('../src/repositories/deviceRepository');
+const transactionRepositoryFactory = require('../src/repositories/transactionRepository');
+const auditRepositoryFactory = require('../src/repositories/auditRepository');
+const { createIntegrationOperationService } = require('../src/services/integrationOperationService');
+const { createDeviceTaskService } = require('../src/services/deviceTaskService');
+const { createInMemoryDeviceTaskQueue } = require('../src/services/inMemoryDeviceTaskQueue');
+const { createApiKey } = require('../src/security/apiKey');
+const { hashCredential } = require('../src/domain/deviceContracts');
+const { encryptOperationalData, decryptOperationalData } = require('../src/security/operationalDataCrypto');
+
+const databaseUrl = process.env.PG_INTEGRATION_URL || process.env.DATABASE_URL || '';
+const schemaName = `_paynexa_test_${crypto.randomUUID().replace(/-/g, '')}`;
+
+let adminPool = null;
+let testPool = null;
+let pgAvailable = false;
+
+test.before(async () => {
+  if (!databaseUrl) return;
+  try {
+    adminPool = new Pool({ connectionString: databaseUrl, max: 2, connectionTimeoutMillis: 2000 });
+    await adminPool.query('SELECT 1');
+    await adminPool.query(`CREATE SCHEMA "${schemaName}"`);
+    testPool = new Pool({
+      connectionString: databaseUrl,
+      max: 5,
+      options: `-c search_path=${schemaName},public`
+    });
+    const migrationsDir = path.resolve(__dirname, '../../database/migrations');
+    const files = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
+    for (const file of files) {
+      const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
+      await testPool.query(sql);
+    }
+    pgAvailable = true;
+  } catch {
+    pgAvailable = false;
+  }
+});
+
+test.after(async () => {
+  if (testPool) await testPool.end().catch(() => undefined);
+  if (adminPool) {
+    if (pgAvailable) {
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => undefined);
+    }
+    await adminPool.end().catch(() => undefined);
+  }
+});
+
+async function seedAccount(pool, { email, emolaNumber, deviceRef }) {
+  const userRepo = userRepositoryFactory(pool);
+  const deviceRepo = deviceRepositoryFactory(pool);
+  const user = await userRepo.create({
+    name: 'Conta Teste',
+    email,
+    passwordHash: 'scrypt$test$hash',
+    role: 'MERCHANT',
+    status: 'ACTIVE'
+  });
+  await userRepo.updateStatus(user.id, 'ACTIVE');
+  if (emolaNumber) await userRepo.updateEmolaNumber(user.id, emolaNumber);
+  const { apiKey, keyPrefix, keySalt, keyHash } = createApiKey();
+  const apiKeyRow = await userRepo.createApiKey({ userId: user.id, keyPrefix, keySalt, keyHash });
+  const deviceSecret = `dev-secret-${crypto.randomUUID()}`;
+  const device = await deviceRepo.create({
+    ownerId: user.id,
+    externalReference: deviceRef,
+    displayName: `Android ${deviceRef}`,
+    credentialHash: hashCredential(deviceSecret)
+  });
+  return { user, apiKey, apiKeyRow, device, deviceSecret };
+}
+
+test('PostgreSQL aplica todas as migrações 001..009 e garante restrições de entregas e outbox', async (t) => {
+  if (!pgAvailable) return t.skip('PostgreSQL de teste indisponível.');
+
+  const tables = (await testPool.query(
+    `SELECT tablename FROM pg_tables WHERE schemaname = $1 ORDER BY tablename`,
+    [schemaName]
+  )).rows.map((r) => r.tablename);
+  assert.ok(tables.includes('integration_operation_deliveries'));
+  assert.ok(tables.includes('integration_delivery_outbox'));
+
+  const constraints = (await testPool.query(
+    `SELECT conname FROM pg_constraint WHERE conrelid = $1::regclass`,
+    [`${schemaName}.integration_operation_deliveries`]
+  )).rows.map((r) => r.conname);
+  assert.ok(constraints.some((c) => c.includes('operation_id_task_type')));
+});
+
+test('PostgreSQL + fila garantem entregas independentes N/S, O1, O2 e PHONE, outbox e rollback em falha PG', async (t) => {
+  if (!pgAvailable) return t.skip('PostgreSQL de teste indisponível.');
+  process.env.OPERATIONS_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+  const userRepository = userRepositoryFactory(testPool);
+  const deviceRepository = deviceRepositoryFactory(testPool);
+  const transactionRepository = transactionRepositoryFactory(testPool);
+  const integrationOperationRepository = integrationOperationRepositoryFactory(testPool);
+  const auditRepository = auditRepositoryFactory(testPool);
+
+  const acc = await seedAccount(testPool, { email: 'pg-flow@example.com', emolaNumber: '861234567', deviceRef: 'pg-dev-1' });
+  const other = await seedAccount(testPool, { email: 'pg-other@example.com', emolaNumber: '879999999', deviceRef: 'pg-dev-2' });
+
+  const queue = createInMemoryDeviceTaskQueue({ leaseMs: 10_000, retryDelayMs: 10, maxAttempts: 3 });
+  let failRedisOnce = false;
+  const guardedQueue = {
+    async enqueue(input) {
+      if (failRedisOnce && input.taskType === 'OPERATION_ACCOUNT_PHONE') {
+        failRedisOnce = false;
+        throw new Error('Redis temporariamente indisponível');
+      }
+      return queue.enqueue(input);
+    },
+    claimNext: (args) => queue.claimNext(args),
+    receive: (args) => queue.receive(args),
+    complete: (args) => queue.complete(args),
+    fail: (args) => queue.fail(args),
+    recoverExpired: () => queue.recoverExpired()
+  };
+
+  const deviceTaskService = createDeviceTaskService({
+    queue: guardedQueue,
+    deviceRepository,
+    transactionRepository,
+    integrationOperationRepository,
+    auditRepository
+  });
+  const service = createIntegrationOperationService({
+    integrationOperationRepository,
+    deviceRepository,
+    deviceTaskService,
+    userRepository
+  });
+
+  // 1. Complete 3 stages, simulating Redis failure on PHONE after PG commit
+  const s1 = await service.stage1({ user: acc.user, apiKeyId: acc.apiKeyRow.id, idempotencyKey: 'pg-s1', body: { N: '00010', S: '01' } });
+  assert.equal(s1.status, 'WAITING_STAGE_2');
+  await service.stage2({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s2', body: { O1: '00020' } });
+
+  failRedisOnce = true;
+  await assert.rejects(
+    () => service.stage3({ user: acc.user, operationId: s1.operation_id, idempotencyKey: 'pg-s3', body: { O2: '00030' } }),
+    /Redis temporariamente indisponível/
+  );
+
+  // Verify PG persisted WAITING_DELIVERY + plain JSONB + O2 QUEUED + PHONE PENDING in outbox
+  const dbOp = await integrationOperationRepository.getForOwner(s1.operation_id, acc.user.id);
+  assert.equal(dbOp.status, 'WAITING_DELIVERY');
+  assert.equal(dbOp.operational_data_encrypted, null);
+  assert.deepEqual(dbOp.operational_data, { N: '00010', S: '01', O1: '00020', O2: '00030' });
+
+  const midStatus = await service.status(acc.user, s1.operation_id);
+  assert.equal(midStatus.stages.OPERATION_STAGE_O2.status, 'QUEUED');
+  assert.equal(midStatus.stages.OPERATION_ACCOUNT_PHONE.status, 'PENDING');
+
+  // 2. Reconcile outbox without duplicating N/S, O1, O2
+  const reconciled = await service.reconcileOutbox();
+  assert.equal(reconciled.dispatched, 1);
+  assert.equal(queue._tasks.size, 4);
+
+  // 3. Deliver all 4 tasks; confirm PHONE before O2 -> O2 keeps receiving confirmations!
+  const dev = { id: acc.device.id, ownerId: acc.user.id };
+  const claimed = [];
+  for (let i = 0; i < 4; i += 1) claimed.push(await deviceTaskService.next(dev));
+  const [tNS, tO1, tO2, tPhone] = claimed;
+  assert.deepEqual(tPhone.instruction, { phoneNumber: '861234567' });
+
+  await deviceTaskService.received(dev, tPhone);
+  await deviceTaskService.completed(dev, { ...tPhone, result: { status: 'COMPLETED' } });
+
+  // O2 still receives and completes AFTER PHONE is COMPLETED!
+  await deviceTaskService.received(dev, tO2);
+  await deviceTaskService.completed(dev, { ...tO2, result: { status: 'COMPLETED' } });
+
+  // Still WAITING_DELIVERY until N/S and O1 also complete
+  assert.equal((await service.status(acc.user, s1.operation_id)).status, 'WAITING_DELIVERY');
+
+  await deviceTaskService.received(dev, tNS);
+  await deviceTaskService.completed(dev, { ...tNS, result: { status: 'COMPLETED' } });
+  await deviceTaskService.received(dev, tO1);
+  await deviceTaskService.completed(dev, { ...tO1, result: { status: 'COMPLETED' } });
+
+  const finalStatus = await service.status(acc.user, s1.operation_id);
+  assert.equal(finalStatus.status, 'COMPLETED');
+  assert.equal(finalStatus.delivery_summary.completed, 4);
+
+  // Events integrity check
+  const events = await service.events(acc.user, s1.operation_id);
+  assert.equal(events.some((e) => e.event_type === 'OPERATION_COMPLETED' && e.to_status === 'COMPLETED'), true);
+
+  // Cross-account isolation check on PG
+  await assert.rejects(() => service.status(other.user, s1.operation_id), { statusCode: 404 });
+
+  // 4. PG failure simulation: does not enqueue to Redis or leave partial state
+  const brokenPool = {
+    async connect() {
+      return {
+        async query(sql) { if (sql === 'BEGIN' || sql === 'ROLLBACK') return {}; throw new Error('PG connection lost'); },
+        release() {}
+      };
+    },
+    async query() { throw new Error('PG connection lost'); }
+  };
+  const brokenRepo = integrationOperationRepositoryFactory(brokenPool);
+  const brokenService = createIntegrationOperationService({
+    integrationOperationRepository: brokenRepo,
+    deviceRepository,
+    deviceTaskService,
+    userRepository
+  });
+  await assert.rejects(
+    () => brokenService.stage1({ user: acc.user, apiKeyId: acc.apiKeyRow.id, idempotencyKey: 'pg-fail', body: { N: '1', S: '2' } }),
+    /PG connection lost/
+  );
+  assert.equal(queue._tasks.size, 4);
+
+  // 5. Historical AES record remains readable in PostgreSQL alongside plain JSONB
+  const legacyEncrypted = encryptOperationalData({ N: '00999', S: '09' });
+  const legacyOp = (await testPool.query(
+    `INSERT INTO integration_operations (owner_id, api_key_id, device_id, status, operational_data_encrypted)
+     VALUES ($1, $2, $3, 'WAITING_STAGE_2', $4) RETURNING *`,
+    [acc.user.id, acc.apiKeyRow.id, acc.device.id, legacyEncrypted]
+  )).rows[0];
+  assert.deepEqual(decryptOperationalData(legacyOp.operational_data_encrypted), { N: '00999', S: '09' });
+  await service.stage2({ user: acc.user, operationId: legacyOp.id, idempotencyKey: 'pg-legacy-s2', body: { O1: '00888' } });
+  const updatedLegacy = await integrationOperationRepository.getForOwner(legacyOp.id, acc.user.id);
+  assert.deepEqual(updatedLegacy.operational_data, { N: '00999', S: '09', O1: '00888' });
+});

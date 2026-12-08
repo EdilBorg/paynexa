@@ -13,20 +13,38 @@ async function createFirstAdmin({ userRepository, auditRepository, name, email, 
   }
   const values = validateRegistration({ name, email, password });
   const passwordHash = await hashPassword(values.password);
-  const user = await userRepository.create({
-    name: values.name,
-    email: values.email,
-    passwordHash,
-    role: 'ADMIN',
-    status: 'ACTIVE'
-  });
-  await auditRepository.record({
-    actorUserId: null,
-    targetUserId: user.id,
-    action: 'BOOTSTRAP_ADMIN',
-    entityType: 'USER',
-    entityId: user.id
-  });
+  const user = typeof userRepository.createWithAudit === 'function'
+    ? await userRepository.createWithAudit({
+      name: values.name,
+      email: values.email,
+      passwordHash,
+      role: 'ADMIN',
+      status: 'ACTIVE',
+      audit: {
+        actorUserId: null,
+        targetUserId: 'SELF',
+        action: 'BOOTSTRAP_ADMIN',
+        entityType: 'USER',
+        entityId: 'SELF'
+      }
+    })
+    : await (async () => {
+      const created = await userRepository.create({
+        name: values.name,
+        email: values.email,
+        passwordHash,
+        role: 'ADMIN',
+        status: 'ACTIVE'
+      });
+      await auditRepository.record({
+        actorUserId: null,
+        targetUserId: created.id,
+        action: 'BOOTSTRAP_ADMIN',
+        entityType: 'USER',
+        entityId: created.id
+      });
+      return created;
+    })();
   return user;
 }
 

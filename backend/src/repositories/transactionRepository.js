@@ -1,4 +1,5 @@
 const pool = require('../db/pool');
+const { withTransaction } = require('../db/tx');
 
 function repository(client = pool) {
   function scopeFor(user, filters = {}) {
@@ -54,6 +55,32 @@ function repository(client = pool) {
       );
       return result.rows[0];
     },
+    async createWithEvent({ merchantId, idempotencyKey = null, operationalData = null, operationalDataFingerprint = null, event = null, audit = null }) {
+      return withTransaction(client, async (tx) => {
+        const result = await tx.query(
+          `INSERT INTO transactions (merchant_id, idempotency_key, operational_data, operational_data_fingerprint, operational_data_deleted_at)
+           VALUES ($1, $2, $3::jsonb, $4, NULL)
+           RETURNING *`,
+          [merchantId, idempotencyKey, operationalData ? JSON.stringify(operationalData) : null, operationalDataFingerprint]
+        );
+        const created = result.rows[0];
+        if (event) {
+          await tx.query(
+            `INSERT INTO transaction_events (transaction_id, event_type, from_status, to_status, reason_code)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [created.id, event.eventType, event.fromStatus ?? null, event.toStatus ?? created.status ?? 'PENDING', event.reasonCode ?? null]
+          );
+        }
+        if (audit) {
+          await tx.query(
+            `INSERT INTO audit_logs (actor_user_id, target_user_id, action, entity_type, entity_id, details)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [audit.actorUserId, audit.targetUserId ?? audit.actorUserId, audit.action, audit.entityType, created.id, audit.details || {}]
+          );
+        }
+        return created;
+      });
+    },
     async findByIdempotencyKey(merchantId, idempotencyKey) {
       const result = await client.query(
         'SELECT * FROM transactions WHERE merchant_id = $1 AND idempotency_key = $2',
@@ -70,6 +97,34 @@ function repository(client = pool) {
         values
       );
       return result.rows[0] || null;
+    },
+    async updateStatusWithEvent(id, user, changes, expectedStatus, { event = null, audit = null } = {}) {
+      return withTransaction(client, async (tx) => {
+        const values = [changes.status, id, expectedStatus];
+        const ownerClause = user.role === 'ADMIN' ? '' : ' AND merchant_id = $4';
+        if (user.role !== 'ADMIN') values.push(user.id);
+        const result = await tx.query(
+          `UPDATE transactions SET status = $1 WHERE id = $2 AND status = $3${ownerClause} RETURNING *`,
+          values
+        );
+        const updated = result.rows[0] || null;
+        if (!updated) return null;
+        if (event) {
+          await tx.query(
+            `INSERT INTO transaction_events (transaction_id, event_type, from_status, to_status, reason_code)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [updated.id, event.eventType, event.fromStatus ?? expectedStatus, event.toStatus ?? updated.status, event.reasonCode ?? null]
+          );
+        }
+        if (audit) {
+          await tx.query(
+            `INSERT INTO audit_logs (actor_user_id, target_user_id, action, entity_type, entity_id, details)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [audit.actorUserId, audit.targetUserId ?? updated.merchant_id, audit.action, audit.entityType, updated.id, audit.details || {}]
+          );
+        }
+        return updated;
+      });
     },
     async findForUser(id, user) {
       const values = [id];

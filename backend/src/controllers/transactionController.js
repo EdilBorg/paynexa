@@ -1,6 +1,6 @@
 const { assertTransition } = require('../domain/transactionStates');
 
-function controller({ transactionRepository, auditRepository, operationService }) {
+function controller({ transactionRepository, auditRepository, historyRepository = null, operationService }) {
   async function recordRejection(request, error) {
     if (!request.user || error.auditRecorded || !Number.isInteger(error.statusCode) || error.statusCode < 400 || error.statusCode >= 500) return;
     try {
@@ -39,9 +39,20 @@ function controller({ transactionRepository, auditRepository, operationService }
         const current = await transactionRepository.findForUser(request.params.id, request.user);
         if (!current) return response.status(404).json({ error: 'Operação não encontrada.' });
         assertTransition(current.status, status);
-        const transaction = await transactionRepository.updateForUser(request.params.id, request.user, { status }, current.status);
+        const event = { eventType: 'STATUS_CHANGED', fromStatus: current.status, toStatus: status, reasonCode: 'manual_transition' };
+        const audit = { actorUserId: request.user.id, targetUserId: current.merchant_id || request.user.id, action: `TRANSACTION_STATUS_${status}`, entityType: 'TRANSACTION', entityId: current.id, details: { from: current.status, to: status } };
+        const transaction = typeof transactionRepository.updateStatusWithEvent === 'function'
+          ? await transactionRepository.updateStatusWithEvent(request.params.id, request.user, { status }, current.status, { event, audit })
+          : await (async () => {
+            const updated = await transactionRepository.updateForUser(request.params.id, request.user, { status }, current.status);
+            if (!updated) return null;
+            if (typeof historyRepository?.recordEvent === 'function') {
+              await historyRepository.recordEvent({ operationId: updated.id, ...event });
+            }
+            await auditRepository.record(audit);
+            return updated;
+          })();
         if (!transaction) return response.status(404).json({ error: 'Operação não encontrada.' });
-        await auditRepository.record({ actorUserId: request.user.id, targetUserId: request.user.id, action: `TRANSACTION_STATUS_${status}`, entityType: 'TRANSACTION', entityId: transaction.id, details: { from: current.status, to: status } });
         return response.json({ transaction });
       } catch (error) {
         return next(error);

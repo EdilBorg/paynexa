@@ -1,5 +1,6 @@
 const express = require('express');
 const path = require('node:path');
+const pool = require('./db/pool');
 const userRepositoryFactory = require('./repositories/userRepository');
 const transactionRepositoryFactory = require('./repositories/transactionRepository');
 const integrationOperationRepositoryFactory = require('./repositories/integrationOperationRepository');
@@ -34,8 +35,9 @@ function createApp(overrides = {}) {
     apiRateLimitOptions: overrides.apiRateLimitOptions
   };
   dependencies.deviceTaskQueue = overrides.deviceTaskQueue || (process.env.NODE_ENV === 'production'
-    ? (redisConfig.redisUrl ? createRedisDeviceTaskQueue() : null)
+    ? (process.env.REDIS_URL ? createRedisDeviceTaskQueue() : null)
     : createInMemoryDeviceTaskQueue());
+  dependencies.queue = overrides.queue || dependencies.deviceTaskQueue;
   dependencies.deviceService = overrides.deviceService || createDeviceService(dependencies);
   dependencies.deviceTaskService = overrides.deviceTaskService || createDeviceTaskService(dependencies);
   dependencies.operationService = overrides.operationService || operationServiceFactory(dependencies);
@@ -49,12 +51,26 @@ function createApp(overrides = {}) {
   app.use(express.static(path.resolve(__dirname, '../../frontend/public')));
   app.use('/api', originProtection);
 
+  app.locals.deviceTaskQueue = dependencies.deviceTaskQueue;
+
   app.get('/health', async (_request, response) => {
     try {
       if (process.env.NODE_ENV === 'production' && !dependencies.deviceTaskQueue?.health) return response.status(503).json({ status: 'degraded', redis: 'unavailable' });
       if (dependencies.deviceTaskQueue?.health && !(await dependencies.deviceTaskQueue.health())) return response.status(503).json({ status: 'degraded', redis: 'unavailable' });
-      return response.status(200).json({ status: 'ok' });
     } catch { return response.status(503).json({ status: 'degraded', redis: 'unavailable' }); }
+
+    if (typeof overrides.checkDatabase === 'function') {
+      try {
+        if (!(await overrides.checkDatabase())) return response.status(503).json({ status: 'degraded', database: 'unavailable' });
+      } catch { return response.status(503).json({ status: 'degraded', database: 'unavailable' }); }
+    } else if (!overrides.userRepository && process.env.NODE_ENV === 'production') {
+      if (!process.env.DATABASE_URL) return response.status(503).json({ status: 'degraded', database: 'unavailable' });
+      try {
+        await pool.query('SELECT 1');
+      } catch { return response.status(503).json({ status: 'degraded', database: 'unavailable' }); }
+    }
+
+    return response.status(200).json({ status: 'ok' });
   });
   app.use('/api/auth', authRoutes(dependencies));
   app.use('/api/users', userRoutes(dependencies));

@@ -20,16 +20,21 @@ function controller({ userRepository, auditRepository }) {
       try {
         const { status } = request.body || {};
         if (!ALLOWED_STATUSES.has(status)) return response.status(400).json({ error: 'Estado inválido.' });
-        const user = await userRepository.updateStatus(request.params.id, status);
-        if (!user) return response.status(404).json({ error: 'Utilizador não encontrado.' });
-        await auditRepository.record({
+        const audit = {
           actorUserId: request.user.id,
-          targetUserId: user.id,
           action: `USER_STATUS_${status}`,
           entityType: 'USER',
-          entityId: user.id,
           details: { status }
-        });
+        };
+        const user = typeof userRepository.updateStatusWithAudit === 'function'
+          ? await userRepository.updateStatusWithAudit(request.params.id, status, audit)
+          : await (async () => {
+            const updated = await userRepository.updateStatus(request.params.id, status);
+            if (!updated) return null;
+            await auditRepository.record({ ...audit, targetUserId: updated.id, entityId: updated.id });
+            return updated;
+          })();
+        if (!user) return response.status(404).json({ error: 'Utilizador não encontrado.' });
         return response.json({ user });
       } catch (error) {
         return next(error);

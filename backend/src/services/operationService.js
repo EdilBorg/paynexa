@@ -51,8 +51,18 @@ function createOperationService({ transactionRepository, auditRepository, histor
         return { created: false, operation: toOperationResponse(existing) };
       }
       let created;
+      const operationalDataFingerprint = crypto.createHash('sha256').update(JSON.stringify(input.operationalData)).digest();
+      const useAtomicPersistence = typeof transactionRepository.createWithEvent === 'function';
       try {
-      created = await transactionRepository.create({ merchantId, ...input, operationalDataFingerprint: crypto.createHash('sha256').update(JSON.stringify(input.operationalData)).digest() });
+        created = useAtomicPersistence
+          ? await transactionRepository.createWithEvent({
+            merchantId,
+            ...input,
+            operationalDataFingerprint,
+            event: { eventType: 'RECEIVED', toStatus: 'PENDING', reasonCode: 'idempotent_intake' },
+            audit: { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_RECEIVED', entityType: 'TRANSACTION' }
+          })
+          : await transactionRepository.create({ merchantId, ...input, operationalDataFingerprint });
       } catch (error) {
         if (error.code !== '23505') throw error;
         const concurrent = await transactionRepository.findByIdempotencyKey(merchantId, input.idempotencyKey);
@@ -66,8 +76,10 @@ function createOperationService({ transactionRepository, auditRepository, histor
         await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_IDEMPOTENCY_REPLAY', entityType: 'TRANSACTION', entityId: concurrent.id, details: { reasonCode: 'IDEMPOTENCY_REPLAY' } }, 'record');
         return { created: false, operation: toOperationResponse(concurrent) };
       }
-      await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_RECEIVED', entityType: 'TRANSACTION', entityId: created.id }, 'record');
-      await recordSafely(historyRepository, { operationId: created.id, eventType: 'RECEIVED', toStatus: created.status || 'PENDING', reasonCode: 'idempotent_intake' }, 'recordEvent');
+      if (!useAtomicPersistence) {
+        await recordSafely(auditRepository, { actorUserId: merchantId, targetUserId: merchantId, action: 'TRANSACTION_RECEIVED', entityType: 'TRANSACTION', entityId: created.id }, 'record');
+        await recordSafely(historyRepository, { operationId: created.id, eventType: 'RECEIVED', toStatus: created.status || 'PENDING', reasonCode: 'idempotent_intake' }, 'recordEvent');
+      }
       return { created: true, operation: toOperationResponse(created) };
     });
     locks.set(lockKey, current);

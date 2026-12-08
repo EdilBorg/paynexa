@@ -22,9 +22,9 @@ test('adapter em memória faz claim concorrente e associa a tarefa ao dispositiv
 
 test('lease expirado permite novo claim e o lease antigo não pode concluir a tarefa', async () => {
   let now = 1000;
-  const queue = createInMemoryDeviceTaskQueue({ clock: () => now, leaseMs: 10 });
+  const queue = createInMemoryDeviceTaskQueue({ clock: () => now, leaseMs: 10, retryDelayMs: 5 });
   await queue.enqueue(taskInput());
-  const claimed = await queue.claimNext({ ownerId: 'owner-1', deviceId: 'device-1' }); now = 1011;
+  const claimed = await queue.claimNext({ ownerId: 'owner-1', deviceId: 'device-1' }); now = 1016;
   const reclaimed = await queue.claimNext({ ownerId: 'owner-1', deviceId: 'device-1' });
   assert.notEqual(claimed.leaseId, reclaimed.leaseId);
   await assert.rejects(() => queue.complete({ ...claimed, result: { status: 'COMPLETED' } }), /lease|sessão|claim/i);

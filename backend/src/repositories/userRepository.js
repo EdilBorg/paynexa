@@ -1,16 +1,47 @@
 const pool = require('../db/pool');
+const { withTransaction } = require('../db/tx');
 
 function repository(client = pool) {
   return {
     async create({ name, email, passwordHash, role = 'MERCHANT', status = 'PENDING' }) {
-      const result = await client.query(
-        `INSERT INTO users (name, email, password_hash, role, status)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, name, email, role, status, token_version, created_at, updated_at`,
-        [name, email, passwordHash, role, status]
-      );
-      await client.query('INSERT INTO user_settings (user_id) VALUES ($1)', [result.rows[0].id]);
-      return result.rows[0];
+      return withTransaction(client, async (tx) => {
+        const result = await tx.query(
+          `INSERT INTO users (name, email, password_hash, role, status)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, name, email, role, status, token_version, created_at, updated_at`,
+          [name, email, passwordHash, role, status]
+        );
+        await tx.query('INSERT INTO user_settings (user_id) VALUES ($1)', [result.rows[0].id]);
+        return result.rows[0];
+      });
+    },
+    async createWithAudit({ name, email, passwordHash, role = 'MERCHANT', status = 'PENDING', audit }) {
+      return withTransaction(client, async (tx) => {
+        const result = await tx.query(
+          `INSERT INTO users (name, email, password_hash, role, status)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, name, email, role, status, token_version, created_at, updated_at`,
+          [name, email, passwordHash, role, status]
+        );
+        const user = result.rows[0];
+        await tx.query('INSERT INTO user_settings (user_id) VALUES ($1)', [user.id]);
+        if (audit) {
+          await tx.query(
+            `INSERT INTO audit_logs
+              (actor_user_id, target_user_id, action, entity_type, entity_id, details)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [
+              audit.actorUserId === 'SELF' ? user.id : (audit.actorUserId ?? null),
+              audit.targetUserId === 'SELF' ? user.id : (audit.targetUserId ?? user.id),
+              audit.action,
+              audit.entityType,
+              audit.entityId === 'SELF' ? user.id : (audit.entityId ?? null),
+              audit.details || {}
+            ]
+          );
+        }
+        return user;
+      });
     },
     async findByEmail(email) {
       const result = await client.query('SELECT * FROM users WHERE lower(email) = lower($1)', [email]);
@@ -51,6 +82,26 @@ function repository(client = pool) {
         [status, id]
       );
       return result.rows[0] || null;
+    },
+    async updateStatusWithAudit(id, status, audit) {
+      return withTransaction(client, async (tx) => {
+        const result = await tx.query(
+          `UPDATE users SET status = $1 WHERE id = $2
+           RETURNING id, name, email, role, status, created_at, updated_at`,
+          [status, id]
+        );
+        const user = result.rows[0] || null;
+        if (!user) return null;
+        if (audit) {
+          await tx.query(
+            `INSERT INTO audit_logs
+              (actor_user_id, target_user_id, action, entity_type, entity_id, details)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [audit.actorUserId, user.id, audit.action, audit.entityType, user.id, audit.details || {}]
+          );
+        }
+        return user;
+      });
     },
     async getSettings(userId) {
       const result = await client.query('SELECT settings FROM user_settings WHERE user_id = $1', [userId]);

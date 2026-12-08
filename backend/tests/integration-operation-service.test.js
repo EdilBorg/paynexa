@@ -27,7 +27,8 @@ test('processa as três etapas, preserva zeros e mantém os valores legíveis', 
   const second = await service.stage2({ user, operationId: first.operation_id, idempotencyKey: 'stage-2', body: { O1: '0000000002' } });
   assert.equal(second.status, 'WAITING_STAGE_3');
   const third = await service.stage3({ user, operationId: first.operation_id, idempotencyKey: 'stage-3', body: { O2: '0000000003' } });
-  assert.equal(third.status, 'COMPLETED'); assert.equal(third.delivery_status, 'QUEUED');
+  assert.equal(third.status, 'WAITING_DELIVERY'); assert.equal(third.delivery_status, 'QUEUED');
+  assert.equal(third.intake.all_received, true);
   assert.deepEqual((await repo.getForOwner(first.operation_id, user.id)).operational_data, { N: '0000000001', S: '01', O1: '0000000002', O2: '0000000003' });
 });
 
